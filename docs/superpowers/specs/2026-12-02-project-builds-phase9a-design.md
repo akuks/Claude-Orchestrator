@@ -152,3 +152,18 @@ acts; owner of the build or maintainer can cancel. Lockdown and scoping tests ge
 
 Exact prompt wording; component split; how the summary is picked when a custom workflow has no review stage (use
 the last agent stage's output).
+
+## Rulings (designer, 2026-12-02, after Task 2)
+
+9. **No accidental "critical" on every step.** The keyword risk check (`task_service._CRITICAL_PATTERNS`) stays
+   unchanged. The build's hidden workflow replaces the template commit note ("Do not merge or push", which trips
+   the check) with "Commit on the current branch. A person publishes the work later." Instead, every task the build
+   starts (planning, milestone run tasks, final review) carries `Bash(git push:*)` and `Bash(git merge:*)` in
+   `--disallowedTools`, so publishing stays a person's step by tool, not by prompt. The planning prompt asks for
+   milestones about building and testing only, leaving publishing and deploying out. If the idea or a milestone
+   itself mentions a risky word, that step still waits for a person (shown under "A step needs you") — by design.
+10. **Spend is never lost.** The build keeps every planning and final-review task id it ever started
+    (`past_task_ids`), and `build_spent` counts them all.
+11. **Few writes, few 409s.** The driver writes a build only when its state changes (status, a milestone's
+    status/run/summary, waiting reason, log line). Spend is worked out when the build is read and when the limit
+    is checked; `spent_usd` is stored only when the build finishes or waits.
