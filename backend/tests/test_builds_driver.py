@@ -726,7 +726,7 @@ def test_planning_prompt_leaves_publishing_out():
 
 
 def test_the_worker_denies_push_and_merge_to_build_tasks(client):
-    """Every task a build starts carries Bash(git push:*) and Bash(git merge:*) in --disallowedTools: a milestone run
+    """Every task a build starts carries Bash(git push:*), Bash(git merge:*) and Bash(gh pr merge:*) in --disallowedTools: a milestone run
     step (not read-only) and the planning task; an ordinary task does not."""
     from app.main import app
     from conftest import env_probe_key, read_probe_args, wait_task
@@ -769,11 +769,12 @@ def test_the_worker_denies_push_and_merge_to_build_tasks(client):
         assert args, tid
         denied = args[args.index("--disallowedTools") + 1:]
         assert "Bash(git push:*)" in denied and "Bash(git merge:*)" in denied, tid
+        assert "Bash(gh pr merge:*)" in denied, tid
     plain = env_probe_key()
     r = client.post("/tasks", json={"prompt": f"x [env-probe:{plain}]"})
     wait_task(client, r.json()["id"])
     args = read_probe_args(plain)
-    assert "Bash(git push:*)" not in args
+    assert "Bash(git push:*)" not in args and "Bash(gh pr merge:*)" not in args
 
 
 def test_spend_of_a_replaced_planning_task_is_kept():
@@ -960,3 +961,35 @@ def test_no_webhook_no_notification_and_no_link_without_public_url(sent, monkeyp
         assert len(sent) == 1
 
     asyncio.run(go())
+
+
+# ---- a build's runs are retried from the build ------------------------------------------------------------------
+
+BUILD_RUN = "This run belongs to a project build. Use Try again on the build page."
+
+
+async def _failed_build_run():
+    r = _runner()
+    pid, ann, _ = await _world()
+    bid = await _to_running(r, pid, ann)
+    await driver.tick_builds(r)
+    run = (await _runs(bid))[0]
+    for t in await _run_tasks(run.id):
+        await _finish_task(t.id, text="", status=Status.FAILED, error="it broke")
+    await r._advance(run.id)
+    assert (await _runs(bid))[0].status == "failed"
+    return bid, run.id
+
+
+def test_retry_of_a_build_run_is_refused(client):
+    bid, rid = asyncio.run(_failed_build_run())
+    r = client.post(f"/workflows/runs/{rid}/retry")
+    assert r.status_code == 409 and r.json()["detail"] == BUILD_RUN
+    assert asyncio.run(_runs(bid))[0].status == "failed"
+
+
+def test_run_again_from_a_step_of_a_build_run_is_refused(client):
+    bid, rid = asyncio.run(_failed_build_run())
+    r = client.post(f"/workflows/runs/{rid}/stages/0/rerun")
+    assert r.status_code == 409 and r.json()["detail"] == BUILD_RUN
+    assert asyncio.run(_runs(bid))[0].status == "failed"

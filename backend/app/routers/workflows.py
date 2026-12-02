@@ -828,6 +828,16 @@ async def allow_gate(run_id: str, i: int, request: Request):
     return await _run_after(run_id)
 
 
+BUILD_RUN_WORDS = "This run belongs to a project build. Use Try again on the build page."
+
+
+async def _refuse_build_run(s, run) -> None:
+    """409 for a run of a project build's hidden workflow: the build starts its milestone runs again itself (Try
+    again on the build page), so a person never revives one behind the build's back."""
+    if (await s.execute(select(Workflow.build_id).where(Workflow.id == run.workflow_id))).scalar():
+        raise HTTPException(409, BUILD_RUN_WORDS)
+
+
 async def _stage_action(request: Request, run_id: str, i: int, call) -> WorkflowRunSummaryOut:
     """A manage-role action on step i of a run: 404 for an unknown run or step, 403 without
     the role, 409 with the runner's plain reason when the step is in the wrong state."""
@@ -859,6 +869,9 @@ async def withdraw_ahead(run_id: str, i: int, request: Request):
 async def rerun_from(run_id: str, i: int, request: Request):
     """Run a completed or failed run again from step i."""
     runner = request.app.state.workflow_runner
+    async with SessionLocal() as s:
+        run = await _require_run(s, request.state.principal, run_id, manage=True)
+        await _refuse_build_run(s, run)
     return await _stage_action(request, run_id, i, lambda u: runner.rerun_from(run_id, i, u))
 
 
@@ -932,6 +945,7 @@ async def retry_run(run_id: str, request: Request):
         run = await _require_run(s, request.state.principal, run_id, manage=True)
         if run.status != "failed":
             raise HTTPException(400, "Only a failed run can be retried")
+        await _refuse_build_run(s, run)
     await request.app.state.workflow_runner.retry_run(run_id)
     async with SessionLocal() as s:
         return WorkflowRunSummaryOut.model_validate(await s.get(WorkflowRun, run_id))

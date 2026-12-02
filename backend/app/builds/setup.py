@@ -16,7 +16,7 @@ from . import DEFAULT_TEMPLATE
 # would wait for a person. A build's steps say this instead; publishing is denied by tool (NO_PUBLISH), not prompt.
 BUILD_COMMIT_NOTE = "Commit on the current branch. A person publishes the work later."
 # Added to --disallowedTools of every task a build starts (planning, milestone run steps, final review).
-NO_PUBLISH = ("Bash(git push:*)", "Bash(git merge:*)")
+NO_PUBLISH = ("Bash(git push:*)", "Bash(git merge:*)", "Bash(gh pr merge:*)")
 
 # Roles every build uses besides its template's: the planning task and the final review.
 BUILD_ROLES = ("Planner", "Reviewer")
