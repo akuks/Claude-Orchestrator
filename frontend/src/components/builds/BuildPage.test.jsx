@@ -284,6 +284,63 @@ describe('editing milestones still to do', () => {
     await typeInto(q(c, 'ms-title-0'), 'Changed c')
     await click(q(c, 'editor-save'))
     expect(api.patchBuild).toHaveBeenCalledWith('b-secret-id-123', { version: 4, milestones: [{ key: 'c', title: 'Changed c', goal: 'goal c', done_when: 'works c' }] })
+    expect(q(c, 'plan-editor')).toBeNull()
+    expect(q(c, 'edit-milestones')).not.toBeNull()
+  })
+})
+
+describe('drafts keep the version they started from', () => {
+  it('a pending edit sends the version it was opened at, even after the page polled a newer one', async () => {
+    vi.useFakeTimers()
+    try {
+      const c = await open(base({ version: 4 }))
+      await click(q(c, 'edit-milestones'))
+      api.getBuild.mockResolvedValue(base({ version: 5 }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
+      expect(api.getBuild.mock.calls.length).toBeGreaterThanOrEqual(2)
+      await click(q(c, 'editor-save'))
+      expect(api.patchBuild.mock.calls[0][1].version).toBe(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Approve plan sends the version the plan was opened at', async () => {
+    vi.useFakeTimers()
+    try {
+      const plan = base({ status: 'plan_ready', version: 4, milestones: [ms('a', 'pending')] })
+      const c = await open(plan)
+      api.getBuild.mockResolvedValue({ ...plan, version: 9 })
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
+      await click(q(c, 'banner-approve-plan'))
+      expect(api.buildAction.mock.calls[0][2].version).toBe(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a 409 shows the reload path: the build is read again and the editor starts over', async () => {
+    const err = Object.assign(new Error('This build was changed by someone else'), { status: 409 })
+    api.patchBuild.mockRejectedValueOnce(err)
+    const c = await open(base())
+    const before = api.getBuild.mock.calls.length
+    await click(q(c, 'edit-milestones'))
+    await click(q(c, 'editor-save'))
+    expect(api.getBuild.mock.calls.length).toBeGreaterThan(before)
+    expect(q(c, 'plan-editor')).toBeNull()
+  })
+})
+
+describe('pausing', () => {
+  it('a paused build with a running milestone says the run carries on and links to it', async () => {
+    const c = await open(base({ status: 'paused' }))
+    const note = q(c, 'pause-run-note')
+    expect(note.textContent).toContain('already running carries on')
+    expect(note.querySelector('a').getAttribute('href')).toBe('#/runs/run-b')
+  })
+  it('no note when no milestone is running', async () => {
+    const c = await open(base({ status: 'paused', milestones: [ms('a', 'done'), ms('c', 'pending')] }))
+    expect(q(c, 'pause-run-note')).toBeNull()
   })
 })
 
@@ -316,7 +373,7 @@ describe('safety words', () => {
 
 describe('errors', () => {
   it('a stale edit reloads the build', async () => {
-    api.patchBuild.mockRejectedValueOnce(new Error('This build was changed by someone else — reload'))
+    api.patchBuild.mockRejectedValueOnce(Object.assign(new Error('This build was changed by someone else — reload'), { status: 409 }))
     const c = await open(base())
     await click(q(c, 'edit-milestones'))
     await click(q(c, 'editor-save'))

@@ -3,7 +3,6 @@ import { api } from '../api'
 import { parseTime } from '../time'
 import { actionTitle, revealHidden, ruleName } from '../guard/guard'
 import { openQuestions } from '../questions/questions'
-import { banner, waitsForPerson } from '../components/builds/builds'
 
 // Data behind Home: what needs the viewer, the open questions agents asked,
 // threads to pick up again (open handoffs), live workflows, their recent work
@@ -75,15 +74,13 @@ export function selectNeedsYou({ approvals, actionApprovals, failedTasks, schedu
       at: t.completed_at || t.created_at,
     })
   }
-  // Project builds that wait for a person (a plan to check, a milestone to look at, a final review...).
+  // Project builds that wait for a person (GET /builds/waiting: a plan to check, a milestone to look at, a step that needs you...).
   for (const b of builds || []) {
-    if (!waitsForPerson(b.status)) continue
-    const bn = banner(b)
     items.push({
       key: `build:${b.id}`,
       kind: 'build',
       id: b.id,
-      title: `${b.title}: ${bn?.title || 'waiting for you'}`,
+      title: b.waiting_reason ? `${b.title}: ${b.waiting_reason}` : b.title,
       detail: b.project_name || null,
       at: b.updated_at,
     })
@@ -129,17 +126,6 @@ export function greetingFor(date = new Date()) {
 
 // ---- hook -------------------------------------------------------------------
 
-// Builds that wait for the viewer: a look at each project they can work on (there is no all-projects list).
-// Never fails the page; a project that cannot be read is skipped.
-const MAX_BUILD_PROJECTS = 30
-async function loadWaitingBuilds() {
-  if (!api.listProjects || !api.listBuilds) return []
-  const projects = (await Promise.resolve(api.listProjects()).catch(() => [])) || []
-  const mine = projects.filter((p) => p.my_role === 'contributor' || p.my_role === 'maintainer').slice(0, MAX_BUILD_PROJECTS)
-  const lists = await Promise.all(mine.map((p) => Promise.resolve(api.listBuilds(p.id)).then((r) => (r || []).map((b) => ({ ...b, project_name: p.name }))).catch(() => [])))
-  return lists.flat()
-}
-
 const SOURCES = {
   approvals: () => api.listApprovals(),
   actionApprovals: () => api.listActionApprovals(),
@@ -151,7 +137,7 @@ const SOURCES = {
   usage: () => api.usageSummary(),
   questions: () => api.listQuestions('open'),
   handoffs: () => api.openHandoffs(),
-  builds: loadWaitingBuilds,
+  builds: () => (api.waitingBuilds ? api.waitingBuilds() : []),
 }
 // Sources polled less often than POLL_MS.
 const SLOW = { usage: USAGE_POLL_MS, builds: BUILDS_POLL_MS }

@@ -241,6 +241,7 @@ export const api = {
   // ---- Project builds (an idea built milestone by milestone) ----
   listBuilds: (projectId) => req('GET', `/projects/${projectId}/builds`),
   startBuild: (projectId, payload) => req('POST', `/projects/${projectId}/builds`, payload),
+  waitingBuilds: () => req('GET', '/builds/waiting'),
   getBuild: (id) => req('GET', `/builds/${id}`),
   patchBuild: (id, payload) => req('PATCH', `/builds/${id}`, payload),
   // action: approve-plan | replan | pause | resume | cancel | continue | accept | add-milestones | take-over

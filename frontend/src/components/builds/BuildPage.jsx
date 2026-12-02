@@ -162,11 +162,12 @@ export default function BuildPage({ id, user, projects = [] }) {
   useEffect(() => {
     if (!build) return
     const planOpen = build.status === 'plan_ready'
-    if (planOpen && canAct && !draft) setDraft({ mode: 'plan', items: (build.milestones || []).map((m) => ({ ...m })), test: build.test_command || '' })
+    if (planOpen && canAct && !draft) setDraft({ mode: 'plan', version: build.version, items: (build.milestones || []).map((m) => ({ ...m })), test: build.test_command || '' })
     if (!planOpen && draft?.mode === 'plan') setDraft(null)
     if (draft?.mode === 'write' && !(build.status === 'waiting' && build.waiting_kind === 'plan_unreadable')) setDraft(null)
     if (draft?.mode === 'add' && build.status !== 'final_ready') setDraft(null)
-  }, [build?.status, build?.waiting_kind, canAct]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (draft?.mode === 'pending' && !['plan_ready', 'running', 'paused', 'waiting'].includes(build.status)) setDraft(null)
+  }, [build?.status, build?.waiting_kind, canAct, draft === null]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (fn) => {
     setBusy(true)
@@ -175,7 +176,10 @@ export default function BuildPage({ id, user, projects = [] }) {
       return true
     } catch (e) {
       message.error(e.message || 'That did not work')
-      if (/changed by someone else|reload/i.test(e.message || '')) load()
+      if (e.status === 409) {
+        setDraft(null) // the editor starts again from what is saved now
+        load()
+      }
       return false
     } finally {
       setBusy(false)
@@ -195,14 +199,14 @@ export default function BuildPage({ id, user, projects = [] }) {
   const canEditPending = canAct && !draft && pendingCount > 0 && ['plan_ready', 'running', 'paused', 'waiting'].includes(build.status)
   const draftReady = draft && draft.items.length > 0 && draft.items.every((m) => String(m.title || '').trim())
 
-  const startPending = () => setDraft({ mode: 'pending', items: ms.filter((m) => m.status === 'pending').map((m) => ({ key: m.key, title: m.title, goal: m.goal, done_when: m.done_when })), test: build.test_command || '' })
+  const startPending = () => setDraft({ mode: 'pending', version: build.version, items: ms.filter((m) => m.status === 'pending').map((m) => ({ key: m.key, title: m.title, goal: m.goal, done_when: m.done_when })), test: build.test_command || '' })
 
   const press = (a) => {
     switch (a) {
       case 'approve-plan':
-        return post('approve-plan', { version: build.version, milestones: toPayload(draft?.items || ms), test_command: (draft?.test ?? build.test_command ?? '').trim() })
+        return post('approve-plan', { version: draft?.version ?? build.version, milestones: toPayload(draft?.items || ms), test_command: (draft?.test ?? build.test_command ?? '').trim() })
       case 'write-myself':
-        return setDraft({ mode: 'write', items: [emptyMilestone()], test: '' })
+        return setDraft({ mode: 'write', version: build.version, items: [emptyMilestone()], test: '' })
       case 'retry':
         return run(() => api.buildMilestoneAction(id, failed.key, 'retry'))
       case 'edit-retry':
@@ -212,7 +216,7 @@ export default function BuildPage({ id, user, projects = [] }) {
       case 'raise-limit':
         return run(() => api.patchBuild(id, { version: build.version, budget_usd: raiseTo ?? Math.ceil(Number(build.spent_usd || 0) + 5) }))
       case 'add-milestones':
-        return setDraft({ mode: 'add', items: (build.final_review?.missing || []).length ? build.final_review.missing.map((m) => ({ ...m })) : [emptyMilestone()] })
+        return setDraft({ mode: 'add', version: build.version, items: (build.final_review?.missing || []).length ? build.final_review.missing.map((m) => ({ ...m })) : [emptyMilestone()] })
       default:
         return post(a)
     }
@@ -252,9 +256,9 @@ export default function BuildPage({ id, user, projects = [] }) {
 
   const saveDraft = () => {
     const items = toPayload(draft.items)
-    if (draft.mode === 'write') return post('approve-plan', { version: build.version, milestones: items, test_command: (draft.test || '').trim() })
+    if (draft.mode === 'write') return post('approve-plan', { version: draft.version, milestones: items, test_command: (draft.test || '').trim() })
     if (draft.mode === 'add') return post('add-milestones', { milestones: items })
-    return run(() => api.patchBuild(id, { version: build.version, milestones: items }))
+    return run(() => api.patchBuild(id, { version: draft.version, milestones: items })).then((ok) => ok && setDraft(null))
   }
   const editorTitle = { plan: 'Check the plan', write: 'Write the milestones', pending: 'Change the milestones still to do', add: 'Milestones to add' }
 
@@ -320,6 +324,22 @@ export default function BuildPage({ id, user, projects = [] }) {
                 <div className="co-bld-muted" style={{ marginTop: 6 }} data-testid="viewer-note">You can look, but only a contributor on this project can answer this.</div>
               )}
             </div>
+          }
+        />
+      )}
+
+      {build.status === 'paused' && ms.some((m) => m.status === 'running' && m.run_id) && (
+        <Alert
+          className="co-bld-banner"
+          type="info"
+          showIcon
+          data-testid="pause-run-note"
+          message="The milestone that is already running carries on"
+          description={
+            <span>
+              Pausing the build only stops the next milestone from starting. To stop the running one as well, open its run and
+              stop it there. <a href={runLink(ms.find((m) => m.status === 'running' && m.run_id).run_id)}>Open the run</a>
+            </span>
           }
         />
       )}

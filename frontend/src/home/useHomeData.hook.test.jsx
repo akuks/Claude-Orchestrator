@@ -13,11 +13,14 @@ vi.mock('../api', () => ({
     usageSummary: vi.fn(async () => ({ today: { cost_usd: 0 } })),
     listQuestions: vi.fn(async () => []),
     openHandoffs: vi.fn(async () => []),
+    waitingBuilds: vi.fn(async () => []),
+    listProjects: vi.fn(async () => []),
+    listBuilds: vi.fn(async () => []),
   },
 }))
 
 import { api } from '../api'
-import { POLL_MS, USAGE_POLL_MS, useHomeData } from './useHomeData'
+import { BUILDS_POLL_MS, POLL_MS, USAGE_POLL_MS, useHomeData } from './useHomeData'
 
 const me = { id: 'u1', name: 'Me' }
 function Probe() {
@@ -46,6 +49,20 @@ describe('useHomeData polling', () => {
     expect(api.liveRuns).toHaveBeenCalledTimes(2)
     await tick(POLL_MS)
     expect(api.liveRuns).toHaveBeenCalledTimes(3)
+    await r.unmount()
+  })
+
+  it('asks for waiting builds with one call every 30s, never per project', async () => {
+    expect(BUILDS_POLL_MS).toBe(30_000)
+    const r = await render(<Probe />)
+    await flush()
+    expect(api.waitingBuilds).toHaveBeenCalledTimes(1)
+    await tick(POLL_MS * 2)
+    expect(api.waitingBuilds).toHaveBeenCalledTimes(1)
+    await tick(POLL_MS)
+    expect(api.waitingBuilds).toHaveBeenCalledTimes(2)
+    expect(api.listBuilds).not.toHaveBeenCalled()
+    expect(api.listProjects).not.toHaveBeenCalled()
     await r.unmount()
   })
 

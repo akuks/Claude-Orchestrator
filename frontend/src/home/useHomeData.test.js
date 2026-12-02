@@ -8,16 +8,14 @@ const hoursAgo = (h) => new Date(NOW - h * 3600_000).toISOString()
 describe('selectNeedsYou', () => {
   const base = { approvals: [], failedTasks: [], schedules: [], creds: { claude: 'own' }, me, now: NOW }
 
-  it('lists project builds that wait for a person, not ones that run or finished', () => {
+  it('lists the builds the server says wait for a person, with its reason', () => {
     const builds = [
-      { id: 'b1', title: 'Site', status: 'plan_ready', project_name: 'Alpha' },
-      { id: 'b2', title: 'Api', status: 'running' },
-      { id: 'b3', title: 'Old', status: 'completed' },
-      { id: 'b4', title: 'Lim', status: 'waiting', waiting_kind: 'limit' },
+      { id: 'b1', title: 'Site', status: 'plan_ready', waiting_reason: 'The plan is ready to check', project_name: 'Alpha', updated_at: '2026-11-20T10:00:00' },
+      { id: 'b4', title: 'Lim', status: 'waiting', waiting_reason: 'The spending limit is reached' },
     ]
     const items = selectNeedsYou({ ...base, builds })
     expect(items.map((i) => [i.kind, i.id])).toEqual([['build', 'b1'], ['build', 'b4']])
-    expect(items[0].title).toBe('Site: The plan is ready')
+    expect(items[0].title).toBe('Site: The plan is ready to check')
     expect(items[0].detail).toBe('Alpha')
     expect(items[1].title).toBe('Lim: The spending limit is reached')
   })
