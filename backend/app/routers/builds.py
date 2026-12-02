@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm.exc import StaleDataError
 
-from ..access import require_project_role
+from ..access import ALL, require_project_role, visible_project_ids
 from ..builds import DEFAULT_STOP_MODE, DEFAULT_TEMPLATE
 from ..builds import driver
 from ..builds import service as svc
@@ -171,6 +171,40 @@ async def start_build(project_id: str, payload: BuildCreate, request: Request):
     await svc.apply_effects(fx, request.app.state.worker, request.app.state.workflow_runner)
     async with SessionLocal() as s:
         return await _out(s, p, await s.get(ProjectBuild, build_id), role)
+
+
+WAITING_MAX = 50
+_WAITS = ("waiting", "plan_ready", "final_ready")
+_MAY_NEED = ("running", "paused")
+
+
+@router.get("/builds/waiting")
+async def waiting_builds(request: Request):
+    """Builds the caller can see that wait for a person (Home "Waiting for you"): waiting, plan ready, final
+    review ready, and running or paused builds where a step needs a person. Newest change first, at most 50.
+    Declared before /builds/{build_id} so "waiting" is not taken as an id."""
+    p = request.state.principal
+    async with SessionLocal() as s:
+        visible = await visible_project_ids(s, p)
+        q = (select(ProjectBuild, Project.name).join(Project, Project.id == ProjectBuild.project_id)
+             .where(ProjectBuild.status.in_(_WAITS + _MAY_NEED))
+             .order_by(ProjectBuild.updated_at.desc(), ProjectBuild.id.desc()))
+        if visible is not ALL:
+            if not visible:
+                return []
+            q = q.where(ProjectBuild.project_id.in_(visible))
+        out = []
+        for build, project_name in (await s.execute(q)).all():
+            needs = len(await driver.needs_you(s, build))
+            reason = driver.person_reason(build, needs)
+            if reason is None:
+                continue
+            out.append({"id": build.id, "title": build.title, "project_id": build.project_id,
+                        "project_name": project_name, "status": build.status, "waiting_kind": build.waiting_kind,
+                        "waiting_reason": reason, "needs_you": needs, "updated_at": _val(build.updated_at)})
+            if len(out) >= WAITING_MAX:
+                break
+        return out
 
 
 @router.get("/builds/{build_id}")

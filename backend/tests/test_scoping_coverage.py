@@ -118,6 +118,26 @@ def _add(*rows):
     return asyncio.run(go())
 
 
+def _build_waits(build_id):
+    """The build waits for a person (its plan could not be read); a racing driver tick is simply retried."""
+    from sqlalchemy.orm.exc import StaleDataError
+
+    from app.models import ProjectBuild
+
+    async def go():
+        async with SessionLocal() as s:
+            b = await s.get(ProjectBuild, build_id)
+            b.status, b.waiting_kind, b.waiting_reason = "waiting", "plan_unreadable", "The plan could not be read"
+            await s.commit()
+
+    for _ in range(5):
+        try:
+            return asyncio.run(go())
+        except StaleDataError:
+            continue
+    raise AssertionError("could not set the build waiting")
+
+
 def _set_task(task_id, **fields):
     async def go():
         async with SessionLocal() as s:
@@ -229,6 +249,8 @@ def world(client, tmp_path_factory):
 
     # A project build in P (phase 9a): the outsider may not read, edit or act on it.
     build = _ok(client.post(f"/projects/{pid}/builds", json={"title": f"cov-build-{tag}", "goal": f"cov-idea-{tag}"}))
+    # ...and it waits for a person, so GET /builds/waiting (a list) would show it to anyone who can see P.
+    _build_waits(build["id"])
 
     outsider = login_as(f"cov-out-{tag}@test.local")
     ids = {
@@ -437,6 +459,7 @@ def test_every_project_bound_route_enforces_membership(client, world):
     key = next(k for k in client.get("/me/editor-keys").json()["keys"] if k["id"] == ids["key_id"])
     assert key["revoked_at"] is None
     b = client.get(f"/builds/{ids['build_id']}").json()
+    assert ids["build_id"] in client.get("/builds/waiting").text  # the list the outsider got really holds it
     assert b["title"].startswith("cov-build-") and b["status"] not in ("cancelled", "paused")
     rules = client.get("/guard/rules", params={"project_id": ids["project_id"]}).json()
     assert [(r["id"], r["enabled"], r["pattern"].startswith("cov-pattern-")) for r in rules] == [

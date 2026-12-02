@@ -902,3 +902,61 @@ def test_creator_lost_mid_run_then_take_over_approves_as_the_new_user(client):
         assert any("approved by Bob (through the project build)" in t for t in _texts(await _b(bid)))
 
     asyncio.run(go())
+
+
+# ---- notifications --------------------------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def sent(monkeypatch):
+    from app import notifications
+    from app.config import settings
+
+    out = []
+    monkeypatch.setattr(notifications, "post_in_background", lambda url, text: out.append((url, text)))
+    monkeypatch.setattr(settings, "notify_webhook", "https://hooks.example/T0")
+    monkeypatch.setattr(settings, "public_url", "https://co.example")
+    return out
+
+
+def test_a_build_that_starts_waiting_notifies_once(sent):
+    async def go():
+        r = _runner()
+        pid, ann, bob = await _world()
+        bid = await _start(r, pid, ann, stop_mode="milestone")
+        await driver.tick_builds(r)
+        assert sent == []  # still planning
+        await _finish_task((await _b(bid)).plan_task_id, text=PLAN2 + "\nSECRET-PLANNER-TEXT")
+        await driver.tick_builds(r)
+        await driver.tick_builds(r)
+        assert sent == [("https://hooks.example/T0", 'Build "Todo" needs you: The plan is ready — read it and '
+                         f"approve it\nhttps://co.example/#/builds/{bid}")]
+        await _act(bid, ann, svc.approve_plan, (await _b(bid)).version)
+        b = await _pump(r, bid, lambda b: b.status == "waiting")
+        for _ in range(3):
+            await driver.tick_builds(r)
+        assert len(sent) == 2 and "Milestone 1 is done — check it and continue" in sent[1][1]
+        assert not any("SECRET-PLANNER-TEXT" in t for _, t in sent)
+        assert b.waiting_kind == "milestone_done"
+
+    asyncio.run(go())
+
+
+def test_no_webhook_no_notification_and_no_link_without_public_url(sent, monkeypatch):
+    from app.config import settings
+
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        monkeypatch.setattr(settings, "public_url", "")
+        bid = await _start(r, pid, ann)
+        await _finish_task((await _b(bid)).plan_task_id, text="no plan")
+        await driver.tick_builds(r)
+        assert sent[-1][1] == f'Build "Todo" needs you: The plan could not be read\nBuild page: #/builds/{bid}'
+        monkeypatch.setattr(settings, "notify_webhook", "")
+        await _act(bid, ann, svc.replan)
+        await _finish_task((await _b(bid)).plan_task_id, text="still none")
+        await driver.tick_builds(r)
+        assert len(sent) == 1
+
+    asyncio.run(go())

@@ -488,3 +488,75 @@ def test_milestone_edits_allowed_where_they_take_effect(world, status, kind):
     r = w["c"].patch(f"/builds/{b['id']}", json={"version": b["version"], "milestones": [{"title": "Only"}]})
     assert r.status_code == 200, r.text
     assert [m["title"] for m in r.json()["milestones"]] == ["Only"]
+
+
+# ---- builds that wait for a person (Home "Waiting for you") -------------------------------------------------
+
+
+def _plan_task_awaiting(bid):
+    """The build's planning task is a fresh row waiting for approval (never handed to the worker)."""
+    async def go():
+        from app.models import Task
+
+        async with SessionLocal() as s:
+            b = await s.get(ProjectBuild, bid)
+            t = Task(title="[Build] Plan", prompt="p", project_id=b.project_id, status="awaiting_approval",
+                     created_by=b.created_by)
+            s.add(t)
+            await s.flush()
+            b.plan_task_id = t.id
+            await s.commit()
+
+    _run(go())
+
+
+def test_waiting_builds_list(world):
+    w = world
+    waiting = _start(w)
+    _set(waiting["id"], status="waiting", waiting_kind="limit", waiting_reason="The spending limit is reached")
+    ready = _start(w, title="Ready")
+    _set(ready["id"], status="plan_ready")
+    final = _start(w, title="Final")
+    _set(final["id"], status="final_ready")
+    needs = _start(w, title="Needs")
+    _set(needs["id"], status="running")
+    _plan_task_awaiting(needs["id"])  # a step needs a person while the build runs
+    quiet = _start(w, title="Quiet")
+    _set(quiet["id"], status="running")
+    done = _start(w, title="Done")
+    _set(done["id"], status="completed")
+    _set(needs["id"], title="Needs you")  # the newest change
+
+    r = w["other"].get("/builds/waiting")
+    assert r.status_code == 200, r.text
+    rows = [x for x in r.json() if x["project_id"] == w["pid"]]
+    assert [x["id"] for x in rows] == [needs["id"], final["id"], ready["id"], waiting["id"]]
+    by = {x["id"]: x for x in rows}
+    assert set(by[waiting["id"]]) == {"id", "title", "project_id", "project_name", "status", "waiting_kind",
+                                      "waiting_reason", "needs_you", "updated_at"}
+    assert by[waiting["id"]]["waiting_kind"] == "limit"
+    assert by[waiting["id"]]["waiting_reason"] == "The spending limit is reached"
+    assert by[ready["id"]]["waiting_reason"] == "The plan is ready — read it and approve it"
+    assert by[final["id"]]["waiting_reason"] == "The final review is done — accept the build or add milestones"
+    assert by[needs["id"]]["status"] == "running" and by[needs["id"]]["needs_you"] == 1
+    assert by[needs["id"]]["waiting_reason"] == "A step needs you"
+    assert by[needs["id"]]["project_name"].startswith("bld-")
+    # an outsider sees none of them; an admin sees them all
+    assert not [x for x in w["out"].get("/builds/waiting").json() if x["project_id"] == w["pid"]]
+    assert {x["id"] for x in w["admin"].get("/builds/waiting").json()} >= set(by)
+
+
+def test_waiting_builds_list_is_capped_at_50(world, monkeypatch):
+    from app.routers import builds as router
+
+    monkeypatch.setattr(router, "WAITING_MAX", 2)
+    w = world
+    for t in ("A", "B", "C"):
+        _set(_start(w, title=t)["id"], status="plan_ready")
+    assert len(w["c"].get("/builds/waiting").json()) == 2
+
+
+def test_waiting_builds_cap_is_50():
+    from app.routers import builds as router
+
+    assert router.WAITING_MAX == 50

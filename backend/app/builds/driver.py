@@ -179,6 +179,24 @@ def _put(build, i: int, m: dict) -> None:
     build.milestones = ms
 
 
+PLAN_READY_WORDS = "The plan is ready — read it and approve it"
+FINAL_READY_WORDS = "The final review is done — accept the build or add milestones"
+STEP_NEEDS_YOU = "A step needs you"
+
+
+def person_reason(build, needs: int = 0) -> str | None:
+    """Why the build waits for a person, in plain words; None when it does not."""
+    if build.status == WAITING:
+        return build.waiting_reason or "The build is waiting for you"
+    if build.status == PLAN_READY:
+        return PLAN_READY_WORDS
+    if build.status == FINAL_READY:
+        return FINAL_READY_WORDS
+    if build.status in (RUNNING, PAUSED) and needs:
+        return STEP_NEEDS_YOU
+    return None
+
+
 def review_suggestions(text: str | None) -> list[dict]:
     """The milestones the final review says are missing ({title, goal, done_when} each), from its one ```json
     block; [] when there is none or it cannot be read (a person then writes them by hand)."""
@@ -331,7 +349,14 @@ async def drive(runner, build_id: str) -> None:
         out = await _step(build_id)
         if out is None:
             return
-        fx, starts, approvals = out
+        fx, starts, approvals, note = out
+        if note is not None:  # after the commit that made the build wait: once per change, never per tick
+            from .. import notifications
+
+            try:
+                notifications.notify_build_waiting(*note)
+            except Exception:  # noqa: BLE001 - a notification never stops the build
+                log.warning("build %s: notification failed", build_id, exc_info=True)
         await apply_effects(fx, runner.worker, runner)
         for rid in starts:
             try:
@@ -387,10 +412,14 @@ async def _step(build_id: str):
             await _watch_milestone(s, b, actor, approvals)
             if b.status == RUNNING and _index(b, M_RUNNING) is None:
                 await _next(s, b, actor, fx, starts, spent)
+        note = None
         if (b.status, b.waiting_kind) != before and b.status in _PERSON_WAITS:
             b.spent_usd = await build_spent(s, b)
+            reason = person_reason(b)
+            if reason:
+                note = (b.id, b.title, reason)
         await s.commit()
-    return fx, starts, approvals
+    return fx, starts, approvals, note
 
 
 async def _watch_plan(s, b) -> None:
@@ -569,5 +598,5 @@ async def _start_final(s, b, actor, fx: Effects, spent: float) -> None:
     fx.submit.append((task.id, task.priority, task.created_at, task.status))
 
 
-__all__ = ["tick_builds", "drive", "build_spent", "live_spend", "needs_you", "answered_workflows", "review_suggestions",
+__all__ = ["tick_builds", "drive", "person_reason", "build_spent", "live_spend", "needs_you", "answered_workflows", "review_suggestions",
            "final_prompt", "lock_key", "CREATOR_LOST", "LIMIT_REACHED"]
