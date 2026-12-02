@@ -4,6 +4,7 @@ them by hand (the workflow runner tests' harness); gates run through the scripte
 
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 import tempfile
 import uuid
 
@@ -15,7 +16,7 @@ from app.builds import service as svc
 from app.builds.plan import milestone_input
 from app.constants import Status
 from app.database import SessionLocal
-from app.models import Agent, Project, ProjectBuild, ProjectMember, Task, User, Workflow, WorkflowRun
+from app.models import ActionApproval, Agent, Project, ProjectBuild, ProjectMember, Task, User, Workflow, WorkflowRun
 from app import workflow_runner as wr
 from app.workflow_runner import WorkflowRunner
 from test_gates_runner import FakeWorker, fakes, settle  # noqa: F401 - fixture
@@ -118,22 +119,24 @@ async def _run_tasks(rid, statuses=tuple(Status.ACTIVE)) -> list[Task]:
                                 .order_by(Task.created_at))).scalars().all()
 
 
-async def _work(r, rid, cost=0.1):
+async def _work(r, rid, cost=0.1, person=True):
     """One round on a run: finish its tasks at work (text names the step), advance it, let its gates settle.
-    A task waiting for approval (the built-in Build steps say "Do not merge or push", so they are critical-risk
-    and wait for a person) is approved and finished as a person would; the build itself never does that."""
-    for t in await _run_tasks(rid):
+    With `person`, a task waiting for approval (a risky word in the idea or a milestone) is also set finished, as if
+    a person approved it and it ran (the approval route itself is not exercised); the build never does that. Without
+    it, such a task stays waiting and the run stalls."""
+    statuses = tuple(Status.ACTIVE) if person else (Status.QUEUED, Status.RUNNING)
+    for t in await _run_tasks(rid, statuses):
         await _finish_task(t.id, text=f"{t.title.split(']')[0][1:]} says done", cost=cost)
     await r._advance(rid)
     await settle(r)
 
 
-async def _pump(r, bid, until, cost=0.1, rounds=40):
+async def _pump(r, bid, until, cost=0.1, rounds=40, person=True):
     """Work the build's active runs and drive the build until `until(build)` holds."""
     for _ in range(rounds):
         for run in await _runs(bid):
             if run.status in wr.ACTIVE_RUN:
-                await _work(r, run.id, cost)
+                await _work(r, run.id, cost, person)
         await driver.tick_builds(r)
         b = await _b(bid)
         if until(b):
@@ -151,6 +154,11 @@ async def _to_running(r, pid, uid, plan=PLAN2, plan_cost=0.3, **kw):
     assert b.status == "plan_ready", (b.status, b.waiting_reason)
     await _act(bid, uid, svc.approve_plan, b.version)
     return bid
+
+
+async def _spent(bid) -> float:
+    async with SessionLocal() as s:
+        return await driver.build_spent(s, await s.get(ProjectBuild, bid))
 
 
 def _texts(x):
@@ -250,8 +258,9 @@ def test_milestones_run_one_at_a_time_with_input_and_budget():
         runs = await _runs(bid)
         assert len(runs) == 2 and b.milestones[1]["run_id"] == runs[1].id and b.current == 1
         assert "Done so far" in runs[1].input and "Review says done" in runs[1].input
-        assert runs[1].budget_usd == pytest.approx(10.0 - b.spent_usd)
-        assert b.spent_usd == pytest.approx(0.3 + m["spent_usd"])
+        spent = await _spent(bid)
+        assert runs[1].budget_usd == pytest.approx(10.0 - spent)
+        assert spent == pytest.approx(0.3 + m["spent_usd"])
 
     asyncio.run(go())
 
@@ -455,7 +464,7 @@ def test_spending_limit_crossed_during_a_milestone(client):
         await _act(bid, bob, svc.continue_build)
         await driver.tick_builds(r)
         runs, b = await _runs(bid), await _b(bid)
-        assert len(runs) == 2 and runs[1].budget_usd == pytest.approx(5.0 - b.spent_usd)
+        assert len(runs) == 2 and runs[1].budget_usd == pytest.approx(5.0 - await _spent(bid))
 
     asyncio.run(go())
 
@@ -668,5 +677,228 @@ def test_build_spent_counts_plan_runs_and_final_review():
             run_spend = b.milestones[0]["spent_usd"]
             assert run_spend > 0
             assert await driver.build_spent(s, b) == pytest.approx(0.3 + run_spend + 0.4)
+
+    asyncio.run(go())
+
+
+# ---- fix round 1 ------------------------------------------------------------------------------------------------
+
+
+def test_the_apps_background_runner_is_off_in_these_tests():
+    """The `fakes` fixture (autouse here through _env) replaces the app runner's _tick, which the runner's loop
+    calls as self._tick(); so the app never drives these builds or runs behind a test's back."""
+    from app.main import app
+
+    tick = app.state.workflow_runner._tick
+    assert getattr(tick, "__name__", "") == "_no_tick" and asyncio.run(tick()) is None
+
+
+def test_hands_off_in_ends_mode_when_nothing_is_risky():
+    """Spec ruling 9: the build's steps carry no "Do not merge or push", so with an idea and milestones without risky
+    words, a planned build in ends mode runs to the final review with no person at all."""
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        bid = await _to_running(r, pid, ann, plan=PLAN1, template="planned", stop_mode="ends")
+        prompts = [it["prompt"] for st in (await _hidden(bid)).stages for it in st.get("items") or []]
+        assert not any("Do not merge" in p for p in prompts)
+        assert any("Commit on the current branch. A person publishes the work later." in p for p in prompts)
+        b = await _pump(r, bid, lambda b: b.status == "final_review", person=False)
+        assert b.milestones[0]["status"] == "done"
+        async with SessionLocal() as s:
+            risky = (await s.execute(select(Task).where(Task.workflow_run_id == b.milestones[0]["run_id"],
+                                                        Task.requires_approval.is_(True)))).scalars().all()
+        assert risky == []
+
+    asyncio.run(go())
+
+
+def test_planning_prompt_leaves_publishing_out():
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        bid = await _start(r, pid, ann)
+        async with SessionLocal() as s:
+            task = await s.get(Task, (await s.get(ProjectBuild, bid)).plan_task_id)
+        assert "building and testing the project only" in task.prompt and task.status == Status.QUEUED
+
+    asyncio.run(go())
+
+
+def test_the_worker_denies_push_and_merge_to_build_tasks(client):
+    """Every task a build starts carries Bash(git push:*) and Bash(git merge:*) in --disallowedTools: a milestone run
+    step (not read-only) and the planning task; an ordinary task does not."""
+    from app.main import app
+    from conftest import env_probe_key, read_probe_args, wait_task
+
+    async def setup():
+        r = _runner()
+        pid, ann, _ = await _world()
+        bid = await _to_running(r, pid, ann)
+        await driver.tick_builds(r)
+        step = (await _run_tasks((await _runs(bid))[0].id))[0]
+        async with SessionLocal() as s:
+            plan = await s.get(Task, (await s.get(ProjectBuild, bid)).plan_task_id)
+            plan_copy = Task(title="plan copy", prompt="p", project_id=pid, tags=["build"], status=Status.QUEUED,
+                             max_turns=1, workspace_dir=plan.workspace_dir, created_by=ann)
+            s.add(plan_copy)
+            await s.flush()
+            # the build's planning task is plan_copy now (so the copy counts as the build's planning task)
+            (await s.get(ProjectBuild, bid)).plan_task_id = plan_copy.id
+            await s.commit()
+            return step.id, plan_copy.id
+
+    step_id, plan_id = asyncio.run(setup())
+    keys = {}
+    for tid in (step_id, plan_id):
+        keys[tid] = env_probe_key()
+
+        async def mark(tid=tid):
+            async with SessionLocal() as s:
+                t = await s.get(Task, tid)
+                t.prompt = f"{t.prompt}\n[env-probe:{keys[tid]}]"
+                t.status = Status.QUEUED
+                await s.commit()
+                await app.state.worker.submit(t.id, t.priority, t.created_at)
+
+        asyncio.run(mark())
+        done = wait_task(client, tid)
+        assert done["status"] == "completed", (tid, done.get("status"), done.get("error"))
+    for tid in (step_id, plan_id):
+        args = read_probe_args(keys[tid])
+        assert args, tid
+        denied = args[args.index("--disallowedTools") + 1:]
+        assert "Bash(git push:*)" in denied and "Bash(git merge:*)" in denied, tid
+    plain = env_probe_key()
+    r = client.post("/tasks", json={"prompt": f"x [env-probe:{plain}]"})
+    wait_task(client, r.json()["id"])
+    args = read_probe_args(plain)
+    assert "Bash(git push:*)" not in args
+
+
+def test_spend_of_a_replaced_planning_task_is_kept():
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        bid = await _start(r, pid, ann)
+        first = (await _b(bid)).plan_task_id
+        await _finish_task(first, text="no plan here", cost=0.3)
+        await driver.tick_builds(r)
+        await _act(bid, ann, svc.replan)
+        b = await _b(bid)
+        assert b.plan_task_id != first and b.past_task_ids == [first, b.plan_task_id]
+        await _finish_task(b.plan_task_id, text=PLAN2, cost=0.2)
+        await driver.tick_builds(r)
+        b = await _b(bid)
+        assert b.status == "plan_ready" and await _spent(bid) == pytest.approx(0.5)
+        assert b.spent_usd == pytest.approx(0.5)  # stored: the build waits for a person
+
+    asyncio.run(go())
+
+
+def test_ticks_during_a_milestone_never_bump_the_version(client):
+    """Spec ruling 11: spend is worked out, not written each tick; a person's edit made with the version read
+    before those ticks still goes through."""
+    async def go():
+        r = _runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann, budget_usd=50.0)
+        await driver.tick_builds(r)
+        v0 = (await _b(bid)).version
+        task = (await _run_tasks((await _runs(bid))[0].id))[0]
+        for cost in (0.1, 0.2, 0.4):
+            async with SessionLocal() as s:
+                (await s.get(Task, task.id)).total_cost_usd = cost
+                await s.commit()
+            await driver.tick_builds(r)
+        assert (await _b(bid)).version == v0
+        got = client.get(f"/builds/{bid}").json()
+        assert got["spent_usd"] == pytest.approx(0.3 + 0.4) and got["milestones"][0]["spent_usd"] == pytest.approx(0.4)
+        await _act(bid, bob, svc.edit_build, v0, title="Renamed")
+        assert (await _b(bid)).title == "Renamed"
+
+    asyncio.run(go())
+
+
+def test_guard_asks_of_the_builds_tasks_need_you(client):
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        bid = await _start(r, pid, ann)
+        plan_id = (await _b(bid)).plan_task_id
+        exp = datetime.now(timezone.utc) + timedelta(minutes=5)
+        async with SessionLocal() as s:
+            s.add(ActionApproval(task_id=plan_id, tool="Bash", summary="curl example.com", status="pending",
+                                 expires_at=exp))
+            s.add(ActionApproval(task_id=plan_id, tool="Bash", summary="old", status="pending",
+                                 expires_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+            await s.commit()
+        got = client.get(f"/builds/{bid}").json()["needs_you"]
+        assert got == [{"kind": "guard", "run_id": None, "stage_index": None, "task_id": plan_id,
+                        "text": "Bash: curl example.com"}]
+        await _finish_task(plan_id, text=PLAN1)
+        await driver.tick_builds(r)
+        await _act(bid, ann, svc.approve_plan, (await _b(bid)).version)
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        step = (await _run_tasks(rid))[0]
+        async with SessionLocal() as s:
+            s.add(ActionApproval(task_id=step.id, tool="Bash", summary="rm build", status="pending", expires_at=exp))
+            await s.commit()
+        got = client.get(f"/builds/{bid}").json()["needs_you"]
+        assert {"kind": "guard", "run_id": rid, "stage_index": 0, "task_id": step.id, "text": "Bash: rm build"} in got
+
+    asyncio.run(go())
+
+
+def test_no_approval_while_waiting_on_the_limit_and_a_person_sees_it(client):
+    async def go():
+        r = _runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann, plan=PLAN1, template="planned", stop_mode="ends", budget_usd=10.0,
+                                plan_cost=0.3)
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        await _work(r, rid, cost=0.1)  # the Plan step finishes; the run reaches "Approve plan"
+        assert _waiting_approval((await _runs(bid))[0]) == [1]
+        await _act(bid, bob, svc.edit_build, (await _b(bid)).version, budget_usd=0.35)  # lowered mid-run
+        for _ in range(2):
+            await driver.tick_builds(r)
+            await r._advance(rid)
+        b, run = await _b(bid), (await _runs(bid))[0]
+        assert b.status == "waiting" and b.waiting_kind == "limit"
+        assert _waiting_approval(run) == [1] and not any("through the project build" in t for t in _texts(run))
+        got = client.get(f"/builds/{bid}").json()
+        assert {"kind": "approval_step", "run_id": rid, "stage_index": 1, "task_id": None,
+                "text": "Approve plan"} in got["needs_you"]
+        live = next(x for x in client.get("/workflows/runs/live").json() if x["id"] == rid)
+        assert live["status"] == "paused" and live["stages"][1]["state"] == "waiting_approval"
+
+    asyncio.run(go())
+
+
+def test_creator_lost_mid_run_then_take_over_approves_as_the_new_user(client):
+    async def go():
+        r = _runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann, plan=PLAN1, template="planned", stop_mode="ends")
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        for t in await _run_tasks(rid):
+            await _finish_task(t.id)
+        async with SessionLocal() as s:
+            await s.execute(delete(ProjectMember).where(ProjectMember.subject_id == ann))
+            await s.commit()
+        await r._advance(rid)
+        await driver.tick_builds(r)
+        assert (await _b(bid)).waiting_kind == "creator_lost"
+        got = client.get(f"/builds/{bid}").json()
+        assert [n["kind"] for n in got["needs_you"]] == ["approval_step"]
+        await _act(bid, bob, svc.take_over)
+        await driver.tick_builds(r)
+        run = (await _runs(bid))[0]
+        assert run.stage_state["1"]["status"] == "approved"
+        assert any("approved by Bob (through the project build)" in t for t in _texts(run))
+        assert any("approved by Bob (through the project build)" in t for t in _texts(await _b(bid)))
 
     asyncio.run(go())

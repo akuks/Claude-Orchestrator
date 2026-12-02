@@ -8,8 +8,15 @@ from sqlalchemy import select
 from .. import flowgraph
 from ..gates import spec
 from ..models import Agent, Workflow
+from ..workflow_templates import COMMIT_NOTE
 from ..workflow_templates import TEMPLATES as WF_TEMPLATES
 from . import DEFAULT_TEMPLATE
+
+# Spec ruling 9: the template's commit note ("Do not merge or push") trips the keyword risk check, so every Build step
+# would wait for a person. A build's steps say this instead; publishing is denied by tool (NO_PUBLISH), not prompt.
+BUILD_COMMIT_NOTE = "Commit on the current branch. A person publishes the work later."
+# Added to --disallowedTools of every task a build starts (planning, milestone run steps, final review).
+NO_PUBLISH = ("Bash(git push:*)", "Bash(git merge:*)")
 
 # Roles every build uses besides its template's: the planning task and the final review.
 BUILD_ROLES = ("Planner", "Reviewer")
@@ -94,6 +101,8 @@ def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str,
             st["project"] = project_id
         for item in st.get("items") or []:
             item["agent"] = agents[item["agent"]].id
+            if isinstance(item.get("prompt"), str):
+                item["prompt"] = item["prompt"].replace(COMMIT_NOTE, BUILD_COMMIT_NOTE)
         out.append(st)
     return out
 
@@ -124,3 +133,21 @@ async def make_build_workflow(s, build, include_tests: bool = True) -> Workflow:
     wf.budget_usd = None
     await s.flush()
     return wf
+
+
+async def is_build_task(s, task) -> bool:
+    """A task a project build started: its planning or final review task (tagged "build" and on the build's
+    project), or a step of a run of a build's hidden workflow. The worker denies such tasks git push and merge
+    (spec ruling 9)."""
+    from ..models import ProjectBuild, WorkflowRun
+
+    if task.workflow_run_id:
+        wf_id = (await s.execute(select(WorkflowRun.workflow_id).where(WorkflowRun.id == task.workflow_run_id))
+                 ).scalar()
+        if wf_id and (await s.execute(select(Workflow.build_id).where(Workflow.id == wf_id))).scalar():
+            return True
+    if "build" in (task.tags or []) and task.project_id:
+        hit = (await s.execute(select(ProjectBuild.id).where(
+            (ProjectBuild.plan_task_id == task.id) | (ProjectBuild.final_task_id == task.id)).limit(1))).scalar()
+        return hit is not None
+    return False

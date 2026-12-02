@@ -55,7 +55,7 @@ class RetryBody(BaseModel):
 
 _FIELDS = ("id", "project_id", "created_by", "title", "goal", "status", "stop_mode", "template", "test_command",
            "started_empty", "budget_usd", "spent_usd", "plan_task_id", "plan_raw", "milestones", "current",
-           "final_task_id", "waiting_reason", "waiting_kind", "resume_status", "log", "version", "created_at",
+           "final_task_id", "past_task_ids", "waiting_reason", "waiting_kind", "resume_status", "log", "version", "created_at",
            "updated_at", "finished_at")
 
 
@@ -72,6 +72,12 @@ async def _can_cancel(s, p, build: ProjectBuild, role: str | None = None) -> boo
 
 async def _out(s, p, build: ProjectBuild, role: str | None = None, full: bool = True) -> dict:
     out = {k: _val(getattr(build, k)) for k in _FIELDS}
+    # Spend is worked out when read (spec ruling 11); the stored value only changes when the build finishes or waits.
+    total, running = await driver.live_spend(s, build)
+    out["spent_usd"] = total
+    if running:
+        out["milestones"] = [{**m, "spent_usd": running[m["key"]]} if m.get("key") in running else m
+                             for m in out["milestones"] or []]
     out["can_cancel"] = await _can_cancel(s, p, build, role)
     if full:
         out["agents"] = await svc.build_agents(s, build)

@@ -854,6 +854,9 @@ class ProjectBuild(Base):
     milestones: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     current: Mapped[int] = mapped_column(Integer, default=-1, server_default="-1")
     final_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Every planning and final review task id the build ever started (spec ruling 10), so their spend is counted
+    # after Plan again or Add milestones replaced them.
+    past_task_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     # While status is "waiting": the plain sentence, what it waits for (app.builds.W_*), and the status to go
     # back to when the person answers.
     waiting_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

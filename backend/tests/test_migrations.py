@@ -1058,10 +1058,10 @@ def test_migration_0027_upgrade_downgrade(scratch_url):
         assert set(cols) == {
             "id", "project_id", "created_by", "title", "goal", "status", "stop_mode", "template", "test_command",
             "started_empty", "budget_usd", "spent_usd", "plan_task_id", "plan_raw", "milestones", "current",
-            "final_task_id", "waiting_reason", "waiting_kind", "resume_status", "log", "version", "created_at",
-            "updated_at", "finished_at"}
+            "final_task_id", "past_task_ids", "waiting_reason", "waiting_kind", "resume_status", "log", "version",
+            "created_at", "updated_at", "finished_at"}
         for name in ("project_id", "title", "goal", "status", "stop_mode", "template", "test_command", "spent_usd",
-                     "milestones", "current", "log", "version", "created_at", "updated_at"):
+                     "milestones", "current", "past_task_ids", "log", "version", "created_at", "updated_at"):
             assert not cols[name]["nullable"], name
         fks = {tuple(fk["constrained_columns"]): (fk["referred_table"], (fk.get("options") or {}).get("ondelete"))
                for fk in insp.get_foreign_keys("project_builds")}

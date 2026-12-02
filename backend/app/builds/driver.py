@@ -29,7 +29,7 @@ from ..config import settings
 from ..constants import Status
 from ..database import SessionLocal
 from ..gates.spec import stage_kind
-from ..models import Agent, ProjectBuild, Task, User, Workflow, WorkflowRun
+from ..models import ActionApproval, Agent, ProjectBuild, Task, User, Workflow, WorkflowRun
 from ..task_service import build_task
 from ..workflow_templates import extract_json_block
 from . import (
@@ -65,6 +65,12 @@ log = logging.getLogger(__name__)
 
 # Builds the driver looks at each tick. Paused and waiting ones only have their running milestone watched.
 WATCHED = (PLANNING, RUNNING, PAUSED, WAITING, FINAL_REVIEW)
+# The only statuses in which the build answers its runs' approval steps (never while it waits for a person, for any
+# reason: the limit, the acting user, a failed milestone).
+ANSWERS = frozenset({RUNNING, PAUSED})
+# Statuses in which the build waits for a person: the spend is stored when the driver moves a build into one
+# (spec ruling 11; otherwise it is worked out when read).
+_PERSON_WAITS = frozenset({WAITING, PLAN_READY, FINAL_READY, FAILED})
 # Where the acting user must still be able to work for the build to go on (paused: only while a run is at work).
 ACTING = frozenset({PLANNING, RUNNING, PAUSED, FINAL_REVIEW})
 
@@ -113,13 +119,27 @@ def _milestone_runs(m: dict) -> list[str]:
 
 
 async def build_spent(s, build) -> float:
-    """What the build has spent, worked out live (spec ruling 6): its planning task, every run of every milestone
-    (earlier tries included; the runner's own sum of task costs) and its final review task."""
+    """What the build has spent, worked out live (spec rulings 6 and 10): every planning and final review task it
+    ever started, and every run of every milestone (earlier tries included; the runner's own sum of task costs)."""
     ids = [rid for m in build.milestones or [] for rid in _milestone_runs(m)]
     runs = await _runs_cost(s, ids)
     total = sum(runs.get(rid, 0.0) for rid in ids)
-    total += await _task_cost(s, build.plan_task_id) + await _task_cost(s, build.final_task_id)
+    tasks = {t for t in [*(build.past_task_ids or []), build.plan_task_id, build.final_task_id] if t}
+    if tasks:
+        v = (await s.execute(select(func.coalesce(func.sum(Task.total_cost_usd), 0.0))
+                             .where(Task.id.in_(tasks)))).scalar()
+        total += float(v or 0.0)
     return round(total, 6)
+
+
+async def live_spend(s, build) -> tuple[float, dict[str, float]]:
+    """(the build's spend, {key: spend} of each running milestone), worked out now for a reader (ruling 11: the
+    stored values are only written when the build finishes or waits)."""
+    total = await build_spent(s, build)
+    running = {m["key"]: m["run_id"] for m in build.milestones or [] if m.get("status") == M_RUNNING
+               and m.get("run_id")}
+    costs = await _runs_cost(s, list(running.values()))
+    return total, {k: round(costs.get(rid, 0.0), 6) for k, rid in running.items()}
 
 
 async def _actor(s, build) -> User | None:
@@ -132,14 +152,14 @@ async def _actor(s, build) -> User | None:
     return user
 
 
-def _left(build) -> float | None:
+def _left(build, spent: float) -> float | None:
     if build.budget_usd is None:
         return None
-    return round(float(build.budget_usd) - float(build.spent_usd or 0.0), 6)
+    return round(float(build.budget_usd) - spent, 6)
 
 
-def _over_limit(build) -> bool:
-    left = _left(build)
+def _over_limit(build, spent: float) -> bool:
+    left = _left(build, spent)
     return left is not None and left < BUDGET_MIN
 
 
@@ -210,17 +230,21 @@ async def needs_you(s, build) -> list[dict]:
     out: list[dict] = []
     if build.status in FINISHED:
         return out
+    own: dict[str, tuple] = {}  # task id -> (run id, stage index) of the build's tasks still at work
     for tid in (build.plan_task_id, build.final_task_id):
         task = await s.get(Task, tid) if tid else None
         if task is not None and task.status == Status.AWAITING_APPROVAL:
             out.append({"kind": "task_approval", "run_id": None, "stage_index": None, "task_id": task.id,
                         "text": task.title})
+        if task is not None and task.status in Status.ACTIVE:
+            own[task.id] = (None, None)
     i = _index(build, M_RUNNING)
     run_id = build.milestones[i].get("run_id") if i is not None else None
     run = await s.get(WorkflowRun, run_id) if run_id else None
     if run is None or run.status not in _RUN_ACTIVE:
+        out += await _guard_asks(s, own)
         return out
-    answered = build.stop_mode in BUILD_APPROVES and build.waiting_kind != W_CREATOR_LOST
+    answered = build.stop_mode in BUILD_APPROVES and build.status in ANSWERS
     state = run.stage_state or {}
     for j, stage in enumerate(run.stages or []):
         st = state.get(str(j)) or {}
@@ -238,6 +262,28 @@ async def needs_you(s, build) -> list[dict]:
     for t in tasks:
         out.append({"kind": "task_approval", "run_id": run.id, "stage_index": t.stage_index, "task_id": t.id,
                     "text": t.title})
+    at_work = (await s.execute(
+        select(Task.id, Task.stage_index).where(Task.workflow_run_id == run.id, Task.status.in_(list(Status.ACTIVE)))
+    )).all()
+    own.update({tid: (run.id, j) for tid, j in at_work})
+    out += await _guard_asks(s, own)
+    return out
+
+
+async def _guard_asks(s, own: dict[str, tuple]) -> list[dict]:
+    """co-guard asks (pending, not expired) of the build's tasks at work: kind "guard" (never answered by the
+    build, spec ruling 3)."""
+    if not own:
+        return []
+    rows = (await s.execute(
+        select(ActionApproval).where(ActionApproval.task_id.in_(list(own)), ActionApproval.status == "pending",
+                                     ActionApproval.expires_at > _now()).order_by(ActionApproval.created_at)
+    )).scalars().all()
+    out = []
+    for a in rows:
+        rid, j = own[a.task_id]
+        text = f"{a.tool}: {a.summary}" if a.tool else (a.summary or "")
+        out.append({"kind": "guard", "run_id": rid, "stage_index": j, "task_id": a.task_id, "text": text[:300]})
     return out
 
 
@@ -252,8 +298,7 @@ async def answered_workflows(s, workflow_ids) -> set[str]:
         select(Workflow.id, ProjectBuild.stop_mode, ProjectBuild.status, ProjectBuild.waiting_kind)
         .join(ProjectBuild, ProjectBuild.id == Workflow.build_id).where(Workflow.id.in_(ids))
     )).all()
-    return {wid for wid, mode, status, kind in rows
-            if mode in BUILD_APPROVES and status not in FINISHED and kind != W_CREATOR_LOST}
+    return {wid for wid, mode, status, kind in rows if mode in BUILD_APPROVES and status in ANSWERS}
 
 
 # ---- the tick ------------------------------------------------------------------
@@ -293,11 +338,24 @@ async def drive(runner, build_id: str) -> None:
                 await runner.start_run(rid)
             except Exception:  # noqa: BLE001 - the run is committed; the runner's own tick starts it
                 log.warning("build %s: starting run %s failed; the runner's tick will", build_id, rid, exc_info=True)
-        for rid, j, who in approvals:
+        for rid, j, who, line in approvals:
             try:
                 await runner.approve_stage(rid, j, who)
             except ValueError:
-                pass  # decided meanwhile (a person approved or rejected it, or the run ended)
+                continue  # decided meanwhile (a person approved or rejected it, or the run ended)
+            await _log_only(build_id, line)
+
+
+async def _log_only(build_id: str, line: str) -> None:
+    """A build log line after the fact (an approval that really happened). Lost only if a person's edit races it."""
+    try:
+        async with SessionLocal() as s:
+            b = await s.get(ProjectBuild, build_id)
+            if b is not None:
+                add_log(b, line)
+                await s.commit()
+    except StaleDataError:
+        log.info("build %s: log line dropped (changed meanwhile): %s", build_id, line)
 
 
 async def _step(build_id: str):
@@ -308,24 +366,29 @@ async def _step(build_id: str):
         b = await s.get(ProjectBuild, build_id)
         if b is None or b.status not in WATCHED:
             return None
+        before = (b.status, b.waiting_kind)
+        # Worked out, not stored each tick (spec ruling 11): a build row is written only when its state changes.
         spent = await build_spent(s, b)
-        if abs(spent - float(b.spent_usd or 0.0)) > 1e-9:
-            b.spent_usd = spent
         actor = await _actor(s, b)
-        acting = b.status in ACTING and (b.status != PAUSED or _index(b, M_RUNNING) is not None)
-        if actor is None and acting:
+        # The acting user is checked while the build works, and whenever a milestone run is at work (waiting
+        # included), so a step is never left "answered by the build" when the build cannot answer it.
+        acting = b.status in ACTING or _index(b, M_RUNNING) is not None
+        if b.status == PAUSED and _index(b, M_RUNNING) is None:
+            acting = False
+        if actor is None and acting and b.waiting_kind != W_CREATOR_LOST:
             set_waiting(b, W_CREATOR_LOST, CREATOR_LOST)
+        if b.status == RUNNING and _over_limit(b, spent):
+            set_waiting(b, W_LIMIT, LIMIT_REACHED)  # before any approval: nothing is decided past the limit
         if b.status == PLANNING:
             await _watch_plan(s, b)
         elif b.status == FINAL_REVIEW:
-            await _watch_final(s, b, actor, fx)
+            await _watch_final(s, b, actor, fx, spent)
         else:
             await _watch_milestone(s, b, actor, approvals)
-            if b.status == RUNNING:
-                if _over_limit(b):
-                    set_waiting(b, W_LIMIT, LIMIT_REACHED)
-                elif _index(b, M_RUNNING) is None:
-                    await _next(s, b, actor, fx, starts)
+            if b.status == RUNNING and _index(b, M_RUNNING) is None:
+                await _next(s, b, actor, fx, starts, spent)
+        if (b.status, b.waiting_kind) != before and b.status in _PERSON_WAITS:
+            b.spent_usd = await build_spent(s, b)
         await s.commit()
     return fx, starts, approvals
 
@@ -356,11 +419,11 @@ async def _watch_plan(s, b) -> None:
         add_log(b, f"Planning could not run: {why}"[:500])
 
 
-async def _watch_final(s, b, actor, fx: Effects) -> None:
+async def _watch_final(s, b, actor, fx: Effects, spent: float) -> None:
     task = await s.get(Task, b.final_task_id) if b.final_task_id else None
     if task is None:
         if actor is not None:
-            await _start_final(s, b, actor, fx)
+            await _start_final(s, b, actor, fx, spent)
         return
     if task.status == Status.COMPLETED:
         b.status = FINAL_READY
@@ -419,24 +482,20 @@ async def _watch_milestone(s, b, actor, approvals: list) -> None:
         b.current = -1
         set_waiting(b, W_MILESTONE_FAILED, f"Milestone {n} did not finish: {_why(run)}")
         return
-    if abs(spent - float(m.get("spent_usd") or 0.0)) > 1e-9:
-        _put(b, i, {**m, "spent_usd": spent})
     # Approval steps the run has reached: the build answers them in ends / milestone mode (ruling 3, 4), as its
     # acting user, never when that user lost access. Tasks awaiting approval, co-guard asks and "Allow and run"
     # are never touched.
-    if run.status != "paused" or b.stop_mode not in BUILD_APPROVES or actor is None:
-        return
-    if b.status == WAITING and b.waiting_kind == W_CREATOR_LOST:
+    if run.status != "paused" or b.stop_mode not in BUILD_APPROVES or actor is None or b.status not in ANSWERS:
         return
     who = SimpleNamespace(id=actor.id, name=f"{user_name(actor)} {THROUGH}")
     for j, stage in enumerate(run.stages or []):
         st = (run.stage_state or {}).get(str(j)) or {}
         if stage_kind(stage) == "approval" and st.get("status") == "waiting_approval":
-            approvals.append((run.id, j, who))
-            add_log(b, f"Milestone {n}: step \"{stage.get('name') or j + 1}\" approved by {who.name}")
+            line = f"Milestone {n}: step \"{stage.get('name') or j + 1}\" approved by {who.name}"
+            approvals.append((run.id, j, who, line))
 
 
-async def _next(s, b, actor, fx: Effects, starts: list) -> None:
+async def _next(s, b, actor, fx: Effects, starts: list, spent: float) -> None:
     """Start the next pending milestone's run, or the final review when none is left."""
     if actor is None:
         return
@@ -444,7 +503,7 @@ async def _next(s, b, actor, fx: Effects, starts: list) -> None:
     if j is None:
         if any(m.get("status") == M_FAILED for m in b.milestones or []):
             return  # a failed milestone the build is not waiting on (cannot happen; never pass it by)
-        await _start_final(s, b, actor, fx)
+        await _start_final(s, b, actor, fx, spent)
         return
     from ..routers.workflows import workflow_projects
 
@@ -462,7 +521,7 @@ async def _next(s, b, actor, fx: Effects, starts: list) -> None:
         name=f"{b.title} — milestone {n}: {m.get('title')}"[:200],
         input=milestone_input(b, j),
         stages=wf.stages,
-        budget_usd=_cap(wf.budget_usd, _left(b)),
+        budget_usd=_cap(wf.budget_usd, _left(b, spent)),
         status="pending",
         current_stage=0,
         created_by=b.created_by,
@@ -479,7 +538,7 @@ async def _next(s, b, actor, fx: Effects, starts: list) -> None:
     starts.append(run.id)
 
 
-async def _start_final(s, b, actor, fx: Effects) -> None:
+async def _start_final(s, b, actor, fx: Effects, spent: float) -> None:
     """The final review: a read-only task of the project's Reviewer, as the acting user."""
     agents = await ensure_agents(s, b.project_id, b.template, actor)
     reviewer: Agent = agents["Reviewer"]
@@ -491,7 +550,7 @@ async def _start_final(s, b, actor, fx: Effects) -> None:
         project_id=b.project_id,
         model=await tiers.agent_model(s, reviewer),
         max_turns=reviewer.max_turns,
-        max_budget_usd=_cap(own, _left(b)),
+        max_budget_usd=_cap(own, _left(b, spent)),
         priority=reviewer.priority,
         tags=(reviewer.tags or []) + ["build"],
         agent_id=reviewer.id,
@@ -503,11 +562,12 @@ async def _start_final(s, b, actor, fx: Effects) -> None:
         risk_text=b.goal,
     )
     b.final_task_id = task.id
+    b.past_task_ids = list(b.past_task_ids or []) + [task.id]  # spec ruling 10
     b.status = FINAL_REVIEW
     b.current = -1
     add_log(b, "Every milestone is finished; the final review started")
     fx.submit.append((task.id, task.priority, task.created_at, task.status))
 
 
-__all__ = ["tick_builds", "drive", "build_spent", "needs_you", "answered_workflows", "review_suggestions",
+__all__ = ["tick_builds", "drive", "build_spent", "live_spend", "needs_you", "answered_workflows", "review_suggestions",
            "final_prompt", "lock_key", "CREATOR_LOST", "LIMIT_REACHED"]

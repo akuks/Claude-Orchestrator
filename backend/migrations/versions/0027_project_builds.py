@@ -46,6 +46,8 @@ def upgrade() -> None:
         sa.Column("milestones", sa.JSON(), nullable=False, server_default=sa.text("'[]'")),
         sa.Column("current", sa.Integer(), nullable=False, server_default="-1"),
         sa.Column("final_task_id", sa.String(32), nullable=True),
+        # Every planning and final review task the build ever started (spec ruling 10: spend is never lost).
+        sa.Column("past_task_ids", sa.JSON(), nullable=False, server_default=sa.text("'[]'")),
         sa.Column("waiting_reason", sa.Text(), nullable=True),
         sa.Column("waiting_kind", sa.String(32), nullable=True),
         sa.Column("resume_status", sa.String(16), nullable=True),

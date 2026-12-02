@@ -326,6 +326,7 @@ async def _start_planning(s, build, user) -> Effects:
         risk_text=build.goal,  # the fixed prompt's own "do not change" words never gate it
     )
     build.plan_task_id = task.id
+    build.past_task_ids = list(build.past_task_ids or []) + [task.id]  # spec ruling 10
     return Effects(submit=[(task.id, task.priority, task.created_at, task.status)])
 
 

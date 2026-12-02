@@ -118,6 +118,8 @@ def plan_prompt(build) -> str:
         "this project folder, so each milestone must be a change that can be built, tested and reviewed on its "
         "own, and must leave the project working.\n"
         f"{setup}"
+        "Milestones are about building and testing the project only; publishing it is a person's later step, so "
+        "leave it out of every milestone.\n"
         "Write 1 to 20 milestones, in the order they must be built, each with:\n"
         "- title: a short name (at most 120 characters)\n"
         "- goal: what to build in this milestone (at most 4,000 characters)\n"

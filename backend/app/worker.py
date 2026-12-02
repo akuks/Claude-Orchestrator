@@ -502,6 +502,10 @@ class WorkerManager:
             system_prompt = task.system_prompt
             allow_remote = task.allow_remote
             read_only = task.read_only
+            # A project build's task (spec ruling 9): publishing stays a person's step, by tool.
+            from .builds.setup import is_build_task
+
+            no_publish = await is_build_task(s, task)
             task_agent_id = task.agent_id
             task_owner = task.created_by
             workspace = Path(task.workspace_dir or (settings.workspaces_dir / task_id))
@@ -734,6 +738,10 @@ class WorkerManager:
                 "Bash(git commit:*)", "Bash(git push:*)", "Bash(git merge:*)",
                 "Bash(git add:*)", "Bash(gh pr merge:*)",
             ]
+        if no_publish:
+            from .builds.setup import NO_PUBLISH
+
+            disallowed_tools += [t for t in NO_PUBLISH if t not in disallowed_tools]
         if kb_index:
             # Let the agent Read the snapshot even outside bypassPermissions mode.
             cmd += ["--add-dir", kb_log["dir"]]
