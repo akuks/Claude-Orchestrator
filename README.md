@@ -7,17 +7,13 @@ with a queue, a login per person, project memory, schedules and workflows, human
 approvals, a guard that checks every tool call, cost and plan-limit care, security
 reviews and reusable agent roles.
 
-Most of the agent-side features (the guard, handoffs, token care, decisions,
-command gates, the code map and more) are a port of the open-source
-**jspark-forge** Claude Code plugin (MIT), adapted to a multi-user server. The
-port map is in
+Many agent-side features (the guard, handoffs, token care, decisions, command
+gates, the code map) are adapted from the open-source **jspark-forge** Claude Code
+plugin (MIT); see
 [`docs/research/jspark-forge-feature-inventory.md`](docs/research/jspark-forge-feature-inventory.md).
 
-> **Status:** multi-user login and roles, PostgreSQL, the co-guard agent guard and
-> forge port phases 1 to 7g are in, plus phases 8a to 8c. The newest are a track
-> record on each decision, personal preferences, team decisions in your own editor,
-> and the Capacity card and project Activity tab. Several parts are tested only against a
-> mock `claude`: see [Check on a real run](#check-on-a-real-run). Upgrading? Read
+> **Status:** several parts are tested only against a mock `claude`: see
+> [Check on a real run](#check-on-a-real-run). Upgrading? Read
 > [Upgrade notes](#upgrade-notes) first.
 
 ## Contents
@@ -93,7 +89,7 @@ port map is in
 | | Claude plan limits: a banner, and work waits for the reset instead of failing | [Claude plan limits](#claude-plan-limits) |
 | | Budget bands and the so-far line per thread | [Token care and questions](#token-care-and-questions) |
 | | A spending limit per workflow run | [Typed outputs, retry and budget](#typed-outputs-retry-and-budget) |
-| **System & upkeep** | A **System health** page for admins (15 checks, including a guard self-test) and a **Capacity** card (how many more runs fit at once) | [System health](#system-health) |
+| **System & upkeep** | A **System health** page for admins (17 checks, including a guard self-test) and a **Capacity** card (how many more runs fit at once) | [System health](#system-health) |
 | | Licence hints on projects | [Licence hints](#licence-hints) |
 | | Download the rules agents work under as `rules.md` | [Rules export](#rules-export) |
 | | Skill template and lint; check and update installed skill packs (pinned superpowers preset) | [Skill lint](#skill-lint), [Updating skill packs](#updating-skill-packs) |
@@ -242,7 +238,8 @@ any other origin must be added, or live task streams are rejected.
 interactive login — check readiness at `GET /system/claude`.
 
 **`bypassPermissions`.** Tasks run unattended (no human to answer CLI prompts), so
-the default is `bypassPermissions`. Governance comes from the **approval inbox**
+the default is `bypassPermissions`. Governance comes from **co-guard** (it checks
+every tool call; see [Agent guard](#agent-guard-co-guard)), the **approval inbox**
 (critical tasks are auto-gated) and **MCP tool policies** (e.g. `merge_pull_request`
 = Block for review-only). Tighten to `default`/`acceptEdits` for more CLI-level
 guardrails.
@@ -251,413 +248,239 @@ guardrails.
 
 ## Upgrade notes
 
-What changes for people already running the app, newest release first. Database
-migrations run on start (`alembic upgrade head`; SQLite and Postgres), in order, so
-a server that skipped several releases runs each of them in turn. **Take your usual
-database backup first** whenever an entry names a migration. The server must stay a
-single process (no `--workers`, no replicas).
+What changes for people already running the app, newest first. Database migrations
+run on start (`alembic upgrade head`; SQLite and Postgres), in order, so a server that
+skipped several releases runs each of them in turn. **Take your usual database backup
+first** whenever an entry names a migration. The server must stay a single process (no
+`--workers`, no replicas). Each entry links to its feature section for the details.
 
-### Editor connections (phase 8c)
+### Migration 0026: editor connections
 
-- **Migration `0026` runs on start.** It adds the table that holds editor keys. Take your usual database backup
-  first.
+- **Migration `0026`** adds the table for editor keys. Take a backup first.
 - **Off by default.** Nothing changes until an admin turns on **Editor connections** under Agent guard → Ground
   rules. See [Team decisions in your editor](#team-decisions-in-your-editor).
 
-### Personal preferences (phase 8b)
+### Migration 0025: personal preferences
 
-- **Migration `0025` runs on start.** It adds the table that holds each person's preferences. Take your usual
-  database backup first.
-- People add their own list under **My preferences**; it is added to the tasks they start. Admins can switch
-  this off for everyone under Ground rules (**People's own preferences**). See
-  [Personal preferences](#personal-preferences).
+- **Migration `0025`** adds the table for each person's preferences. Take a backup first.
+- On by default: people's lists are added to the tasks they start. Admins can switch it off under Ground rules
+  (**People's own preferences**). See [Personal preferences](#personal-preferences).
 
-### Decision track record (phase 8a)
+### Migration 0024: decision track record
 
-- **Migration `0024` runs on start.** It adds the table that records each time a decision was shown to a
-  task. Take your usual database backup first.
-- The record starts filling from new runs. **Build from past runs** (admins, on a project's Decisions tab)
-  fills it from history still present; tidied history is gone. See [Decision memory](#decision-memory).
+- **Migration `0024`** adds the table that records each time a decision was shown to a task. Take a backup
+  first.
+- The record fills from new runs. **Build from past runs** (admins) fills it from history still present;
+  tidied history is gone. See [Decision memory](#decision-memory).
 
-### Capacity and activity (phase 7g)
+### Capacity card and Activity tab (no migration)
 
-- **No migration.** **System health** gains a **Capacity** card, and each project gets an **Activity** tab. Nothing
-  to configure.
+No migration, nothing to configure. See [System health](#system-health) and [Activity tab](#activity-tab).
 
-### UI checks (phase 7f)
+### UI checks (no migration)
 
-- **No migration.** The built-in **ui** workflow template changed (see [Workflow templates](#workflow-templates)).
-  Workflows already saved from it are untouched.
-- **New in the Recommended tab:** **Set up UI checks**, which starts a task that adds screenshot, accessibility and
-  Lighthouse checks to the project.
-- **New in the Context Store:** **Start from a template: Brand guide**.
+No migration. The built-in **ui** workflow template changed; workflows already saved from it are untouched. See
+[Workflow templates](#workflow-templates) and [Set up UI checks](#set-up-ui-checks).
 
-### Small gaps (phase 7e)
+### Migration 0023: tool versions and tidier stored results
 
-- **Migration `0023` runs on start.** It adds `mcp_servers.server_version`, filled in the next time each connected
-  tool is checked. Take your usual database backup first.
-- **System health** shows each connected tool's version (and a warning when it differs from the pinned one), the last
-  code-map error per project, a warning when two code-map engines are set up, a too-old Node warning, and two new
-  checks: **Agent tokens** and **Guard plugin**.
-- **Token care** shows how many tokens a step re-reads each time, for the main thread and each helper kind, and may
-  show up to four tips.
-- **A temp-folder document can be copied into the project** from the handoff card (**Copy into project**).
-- **The run log names a helper's model tier**, for example `Helper (Reviewer) [Standard]`.
-- **Security reviews** list the scanners found and never call unscanned code clean; the project's Claude settings are
-  checked for unsafe entries.
-- **Stored results are tidier and safer.** Web addresses in stored tool results, guard summaries and handoff texts keep
-  scheme, host and path and drop the query and fragment, and texts are cut to 4,000 characters. Values from the
-  workspace's top-level `.env*` files (6 characters or more) are masked in the run log like other secrets.
-- **Copy into project** needs the contributor role on the task's project, only copies documents (`.md`, `.html`, `.pdf`)
-  and never follows links.
-- **A crashed tool call no longer stays "in flight"** (the guard hook also handles `PostToolUseFailure`).
+- **Migration `0023`** adds `mcp_servers.server_version`, filled the next time each connected tool is checked.
+  Take a backup first.
+- **Stored results change from now on.** Web addresses in stored tool results, guard summaries and handoff texts
+  keep scheme, host and path only, texts are cut to 4,000 characters, and values from the workspace's top-level
+  `.env*` files (6 characters or more) are masked in the run log.
+- New: tool versions and two more checks on [System health](#system-health), re-read figures in
+  [Token care](#token-care-and-questions), **Copy into project** on the handoff card
+  ([Resume and handoff](#resume-and-handoff)), scanner hints in [Security reviews](#security-reviews-vapt--stqc).
 
-### Upkeep (phase 7d)
+### Migration 0022: upkeep
 
 See [Upkeep](#upkeep-closed-handoffs-tidying-sharper-notes).
 
-- **Migration `0022_upkeep` runs on start.** It adds the tidying setting,
-  `projects.root_commit` and indexes on `task_events` (`created_at`, and `task_id`
-  where a database lacks it). On a large run history the first start can take a few
-  minutes while the index is built. Take your usual database backup first.
-- **Handoffs now close on their own after a success.** When a task completes and
-  nothing is left open (no open question, no open to-do, no step still running), the
-  system closes its handoff, so the thread leaves **Home → Open handoffs**. A closed
-  handoff stays closed until a new run of the thread (Continue, Retry, a follow-up).
-  Failed, cancelled and waiting tasks stay open.
-- **Tidying is off by default.** Nothing in the run history changes until an admin
-  switches on **Tidy old run history** in **System health**. Once on, it cannot bring
-  back what it replaced.
-- **Decisions now show before shell commands that write files**, not only before
-  `Edit` / `Write`.
-- **Re-clone warning.** Each project now remembers its repository's first commit. A
-  folder that later holds a different repository shows a warning on the run and in
-  **System health → Project folders** until a maintainer presses **This is expected**.
-- **The code-map note at task start is sharper**: current, N commits behind (with up
-  to 10 changed files), a different history, or could not check.
+- **Migration `0022_upkeep`** adds the tidying setting, `projects.root_commit` and indexes on `task_events`.
+  On a large run history the first start can take a few minutes while the index is built. Take a backup first.
+- **Handoffs now close on their own** after a task completes with nothing left open, so the thread leaves
+  **Home → Open handoffs**.
+- **Tidying is off by default.** Once an admin switches it on, it cannot bring back what it replaced.
+- **Re-clone warning:** a folder that later holds a different repository shows a warning until a maintainer
+  presses **This is expected**.
 
-### Claude plan limits (phase 7c)
+### Migration 0021: Claude plan limits
 
 See [Claude plan limits](#claude-plan-limits).
 
-- **Migration `0021_plan_limits` runs on start.** It adds `plan_limit_status` (the
-  latest reading per credential owner) and `tasks.not_before` / `tasks.wait_reason`.
-  Take your usual database backup first.
-- **Work on a subscription credential that hits its plan limit now waits instead of
-  failing.** Tasks show "Paused" with the time they start again; workflow steps are
-  held and continue after the reset. The 3rd limit hit in a row stops the task.
-- **Holds are per credential owner.** One hit holds every task on that person's
-  credential. API keys and the org fallback key are never held, and nothing is
-  switched to the org key. A hold that is not confirmed lasts at most 6 hours; admins
-  can clear a stale one with **Try now** on the Users page.
-- **New on screen:** a banner when the limit is reached or close, and a "Claude plan"
-  card on the Usage page.
+- **Migration `0021_plan_limits`** adds `plan_limit_status` and `tasks.not_before` / `tasks.wait_reason`. Take
+  a backup first.
+- **Work on a subscription credential that hits its plan limit now waits instead of failing**, per credential
+  owner. API keys and the org fallback key are never held. Admins clear a stale hold with **Try now** on the
+  Users page.
 
-### Steps side by side (phase 7b)
+### Steps side by side (no migration)
 
-See [Steps side by side](#steps-side-by-side). No migration.
+No migration. Existing workflows keep running one step after another. **Steps at the same time** defaults to 2.
+See [Steps side by side](#steps-side-by-side).
 
-- **Existing workflows keep running one step after another**, exactly as before.
-- A step can now say which earlier steps it **waits for**; **Steps at the same time**
-  defaults to 2 (1 to 4). Once any step says what it waits for, a step cannot be
-  moved above a step it waits for.
-- **A failing step stops the other steps that are working**, the same way Cancel
-  does; Retry continues.
+### Workflow run control (no migration)
 
-### Workflow run control (phase 7a)
+No migration. See [Workflow run control](#workflow-run-control).
 
-See [Workflow run control](#workflow-run-control). No migration.
+- **Approve ahead is opt-in per step**: saved workflows have no step marked until you switch it on.
+- **Check steps now take a lock on the project folder**, so a check may wait ("Waiting its turn"); it never
+  fails because of it.
 
-- **Approve ahead is opt-in per step.** Workflows saved before this update have no
-  step marked "Can be approved ahead" until you switch it on in the step's form. The
-  built-in template marks only "Approve plan".
-- **Check steps now take a lock on the project folder.** A check waits ("Waiting its
-  turn") while another run's checks hold the same project; it never fails because of
-  it. Agent steps are not locked.
-- **New:** "Run again from here" on a finished run, and a time and spend line on each
-  step. The handoff card lists "Re-check before acting" items and the newest 5 files.
-
-### Database tab, recommended tools and published links (phase 6c)
+### Migration 0020: Database tab, recommended tools and published links
 
 See [Database tab](#database-tab),
 [Recommended tools](#recommended-tools-for-projects-with-a-user-interface) and
 [Published outside the project](#published-outside-the-project).
 
-- **Migration `0020_ui_skills` runs on start.** It adds `projects.ui_skills` (on for
-  every existing project) and `projects.brand_skill`. Take your usual database
-  backup first.
-- **Projects with a user interface get one extra sentence** in agents' start text,
-  asking them to load the frontend-design skill (and a brand skill), from the first
-  task after the update. Switch it off per project on the **Recommended** tab.
-- **The "Keep a copy in the project" ground rule is on for everyone.** An admin can
-  switch it off in **Agent guard → Ground rules**.
-- The **Database** tab only reads SQL migration files and never connects to a
-  database. The **Recommended** tab adds a tool only on an admin's click.
+- **Migration `0020_ui_skills`** adds `projects.ui_skills` (on for every existing project) and
+  `projects.brand_skill`. Take a backup first.
+- **Projects with a user interface get one extra sentence** in agents' start text about the design skills.
+  Switch it off per project on the **Recommended** tab.
+- **The "Keep a copy in the project" ground rule is on for everyone.** An admin can switch it off in
+  **Agent guard → Ground rules**.
 
-### Connected tools start from a private folder
+### Migration 0019: connected tools start from a private folder
 
 See [Where connected tools start](#where-connected-tools-start).
 
-- **Migration `0019_mcp_cwd` runs on start.** It adds `mcp_servers.start_in_project`
-  (off). Take your usual database backup first.
-- **Every connected tool that runs as a program (stdio) now starts from a private
-  folder**, not the project folder, from its next task. Nothing needs doing. If a tool
-  stops working, turn on its **Start in the project folder** switch (admins, under
-  **More options**).
-- **A command that starts with `./` needs that switch**; the form refuses to save it
-  otherwise.
-- **Tools use their own npm cache and an empty npm global folder**
-  (`workspaces/_mcp_cache/`), not the server user's `~/.npm`. A package installed
-  with `npm install -g` is no longer picked up by `npx`.
-- **The guard now refuses**, in folders above the tool folders, direct writes of
-  launcher files (`package.json`, `.npmrc`, `node_modules` …) and package installs. The
-  task's own project works as before.
-- The tool settings folder of a task is removed when the task ends.
-- **A project folder can no longer be the orchestrator's own code**, migrations,
-  venv or private `workspaces/_…` folders (422).
+- **Migration `0019_mcp_cwd`** adds `mcp_servers.start_in_project` (off). Take a backup first.
+- **Every stdio connected tool now starts from a private folder**, not the project folder, from its next task.
+  If a tool stops working, turn on its **Start in the project folder** switch. A command starting with `./`
+  needs that switch.
+- **Tools use their own npm cache and an empty npm global folder**, so a package installed with
+  `npm install -g` is no longer picked up by `npx`.
+- **A project folder can no longer be the orchestrator's own code**, migrations, venv or private
+  `workspaces/_…` folders (422).
 - Optional: `CO_TOOL_RUN_DIR` for a stricter setup.
 
-### Code map (phase 6b)
+### Migration 0018: code map
 
-See [Code map](#code-map).
+- **Migration `0018_codemap`** adds `projects.code_map` and the `project_indexes` table. Take a backup first.
+- **Nothing is built until an admin adds the Code map tool and a maintainer switches it on** for a project. See
+  [Code map](#code-map).
 
-- **Migration `0018_codemap` runs on start.** It adds `projects.code_map` and the
-  `project_indexes` table. Take your usual database backup first.
-- **Nothing is built until two people opt in**: an admin adds the **Code map**
-  connected tool, and a maintainer switches the map on for a project.
-- **System health** gains a **Code map** card.
-
-### System health, licence hints, rules export, skill packs (phase 6a)
+### Migration 0017: system health, licence hints, rules export, skill packs
 
 See [System health](#system-health), [Licence hints](#licence-hints),
 [Rules export](#rules-export) and [Updating skill packs](#updating-skill-packs).
 
-- **Migration `0017_health` runs on start.** It adds `projects.licence`,
-  `skill_packs.latest_sha` and `skill_packs.checked_at`. Take your usual database
-  backup first.
-- **Licence badges are worked out when a project is created, imported or moved.**
-  An existing project gets one when its folder changes or a maintainer presses
+- **Migration `0017_health`** adds `projects.licence`, `skill_packs.latest_sha` and `skill_packs.checked_at`.
+  Take a backup first.
+- **Existing projects get a licence badge** only when their folder changes or a maintainer presses
   **Check again**.
-- Admins get the **System health** page. It runs only when opened.
-- **Skill packs are never updated on their own.** An admin uses **Check for update**
-  and **Update**. The superpowers preset installs a pinned commit.
-- Anyone signed in can download the rules as `rules.md`.
+- **Skill packs are never updated on their own**; an admin uses **Check for update** and **Update**.
 
-### Typed outputs, retry and spending limit (phase 5c)
+### Migration 0016: typed outputs, retry and spending limit
 
 See [Typed outputs, retry and budget](#typed-outputs-retry-and-budget).
 
-- **Migration `0016_stages` runs on start.** It adds `tasks.outputs`,
-  `workflows.budget_usd` / `workflow_runs.budget_usd` and
-  `project_launches.raise_risk`. Take your usual database backup first.
-- **`{{prev}}` typed into a run's input is no longer expanded** (before 5c it was),
-  and placeholders inside outputs or results are never expanded. A prompt with no
-  placeholder still gets the run input appended.
-- **Existing workflows have no named outputs, no "Try once more", no spending limit
-  and no fixer agent** until an admin adds them in the editor.
-- The "treat tasks that mention a critical file as high risk" switch is off by
-  default. A task can now be linked to a launch item after it was created.
+- **Migration `0016_stages`** adds `tasks.outputs`, `workflows.budget_usd` / `workflow_runs.budget_usd` and
+  `project_launches.raise_risk`. Take a backup first.
+- **`{{prev}}` typed into a run's input is no longer expanded**, and placeholders inside outputs or results are
+  never expanded.
+- Existing workflows get no named outputs, retry, spending limit or fixer agent until an admin adds them.
 
-### Plain-language workflow screens and the flow canvas
+### Plain-language workflow screens (no migration)
 
-No migration; the screens only.
+No migration; the workflow screens use plain words and draw steps as a connected flow. See
+[Workflow templates](#workflow-templates).
 
-- The workflow editor, list, template picker and run page use plain words ("Run a
-  check", "Ask a person") and draw the steps as a connected flow. Technical details
-  sit under **Details**.
+### Migration 0015: launch list, workflow templates, skill lint
 
-### Launch list, workflow templates, skill lint (phase 5b)
+See [Launch list](#launch-list), [Workflow templates](#workflow-templates) and [Skill lint](#skill-lint).
 
-See [Launch list](#launch-list), [Workflow templates](#workflow-templates) and
-[Skill lint](#skill-lint).
+- **Migration `0015_launch`** adds `project_launches`, `launch_items`, `projects.launch_seq` and
+  `tasks.launch_item_id`. Take a backup first.
+- **A task cancelled during the retry wait now ends `cancelled`**, instead of being left queued.
 
-- **Migration `0015_launch` runs on start.** It adds `project_launches`,
-  `launch_items`, `projects.launch_seq` and `tasks.launch_item_id`. Take your usual
-  database backup first.
-- **In a project with a launch list, the new-task form may show a scope nudge.** It
-  never blocks. Own projects with a launch list also give agents a short launch block.
-- **A task cancelled during the retry wait now ends `cancelled`**, instead of being
-  left queued.
-- New: **New from template**, workflow export and import (admins), and the skill lint
-  panel on the **Skills** tab.
-
-### Command gates (phase 5a)
+### Migration 0014: command gates
 
 See [Command gates](#command-gates).
 
-- **Migration `0014_gates` runs on start.** It adds run stage state and log,
-  `tasks.stage_attempt` and the `workflow_gate_runs` table. Take your usual database
-  backup first.
-- **Existing stages stay agent stages** (`kind` defaults to `agent`).
-- **Retrying a run no longer deletes the failed stage's tasks.** Earlier attempts are
-  kept and shown collapsed; `{{prev}}` / `{{stageN}}` use the current attempt.
-- **Git is stricter on project repos.** Repo-defined filter drivers are switched off
-  and submodules are never entered, so a dirty submodule is not reported.
-- Agent runs that run tests get a "Tests: …" line in the run log.
+- **Migration `0014_gates`** adds run stage state and log, `tasks.stage_attempt` and the `workflow_gate_runs`
+  table. Take a backup first. Existing stages stay agent stages.
+- **Retrying a run no longer deletes the failed stage's tasks**; earlier attempts are kept.
+- **Git is stricter on project repos**: repo-defined filter drivers are off and submodules are never entered,
+  so a dirty submodule is not reported.
 
-### Helper tiers and briefs (phase 4c)
+### Migration 0013: helper tiers and briefs
 
 See [Helper tiers and briefs](#helper-tiers-and-briefs).
 
-- **Migration `0013_briefs` runs on start.** It adds the org model tiers,
-  `agents.tier` and task briefs. Take your usual database backup first.
+- **Migration `0013_briefs`** adds the org model tiers, `agents.tier` and task briefs. Take a backup first.
 - **Agents keep their own model.** The tiers default to `opus`, `sonnet` and `haiku`.
-- **Read-only now carries through.** A read-only agent stays read-only as a
-  workflow step or a dispatched child, and follow-ups, Continue and Duplicate of a
-  read-only task stay read-only.
-- The agent form shows lint warnings; a save is never refused for them.
+- **Read-only now carries through** to workflow steps, dispatched children, follow-ups, Continue and Duplicate.
 
-### Suggested decisions (phase 4b)
+### Migration 0012: suggested decisions
 
-See [Suggested decisions](#suggested-decisions).
+- **Migration `0012_proposals`** adds `decision_proposals` and the decision stale flags. Take a backup first.
+- **After a run that commits on an own project, one cheap model call** (`haiku`, on the run owner's credential)
+  may suggest decisions. Set `CO_PROPOSALS_ENABLED=false` to stop the automatic part. See
+  [Suggested decisions](#suggested-decisions).
 
-- **Migration `0012_proposals` runs on start.** It adds `decision_proposals` and the
-  decision stale flags. Take your usual database backup first.
-- **After a run that commits on an own project, one cheap model call** (`haiku`, on
-  the run owner's credential) may suggest up to 2 decisions; closing a thread asks one
-  call for lessons. Set `CO_PROPOSALS_ENABLED=false` to stop the automatic part.
-- **Nothing becomes a decision until a maintainer accepts it.**
+### Migration 0011: decision memory
 
-### Decision memory (phase 4a)
+- **Migration `0011_decisions`** adds `project_decisions` and `projects.decision_seq`. Take a backup first.
+- The **Decisions** ground-rules switch is on; only own projects that have decisions see a change. See
+  [Decision memory](#decision-memory).
 
-See [Decision memory](#decision-memory).
+### Migration 0010: ask about this run
 
-- **Migration `0011_decisions` runs on start.** It adds `project_decisions` and
-  `projects.decision_seq`. Take your usual database backup first.
-- The new **Decisions** ground-rules switch is on. Runs change only on own projects
-  that have decisions: their agents get a short index and notes before edits.
+- **Migration `0010_asks`** adds `run_asks`. Take a backup first.
+- **An ask is paid by the asker's own Claude credential** (or the org fallback key). `CO_ASK_ENABLED` is on by
+  default. See [Ask about this run](#ask-about-this-run).
 
-### Ask about this run (phase 3c)
+### Migration 0009: token care and questions
 
-See [Ask about this run](#ask-about-this-run).
+See [Token care and questions](#token-care-and-questions).
 
-- **Migration `0010_asks` runs on start.** It adds `run_asks`. Take your usual
-  database backup first.
-- **An ask is paid by the asker's own Claude credential** (or the org fallback key).
-  `CO_ASK_ENABLED` is on by default.
-- Fixes to 3b: the task page waits for the final status, so the closing question
-  shows; a retried step's earlier final-text questions are dismissed; **Open
-  handoffs** pages through more candidates.
+- **Migration `0009_tokens`** adds the per-step usage and question tables. Take a backup first.
+- **Every later step of a thread now keeps its parent's `max_budget_usd`**; before, it ran with no cap.
+  **Duplicate** copies the source's budget too, or applies `CO_DEFAULT_TASK_BUDGET_USD`.
+- **The system prompt gains a *Questions* ground rule**; an admin can switch it off.
+- **New agent-token routes** (own task only): `POST` / `GET /tasks/{id}/questions`.
+- **The automatic fresh Continue is off** until a project sets *Fresh session at*.
 
-### Token care (phase 3b)
+### Migration 0008: resume and handoff
 
-Steps now report their token use and agents can ask you questions
-([Token care and questions](#token-care-and-questions)).
+See [Resume and handoff](#resume-and-handoff).
 
-- **Migration `0009_tokens` runs on start** (SQLite and Postgres). It adds the
-  per-step usage and question tables and a few columns; its downgrade drops
-  them. Take your usual database backup first.
-- **Every later step of a thread now keeps its parent's `max_budget_usd`**
-  (follow-up, Continue, automatic Continue, answer and co-guard follow-up
-  steps), as it already kept the model and max turns. Before, a later step of
-  a thread ran with no budget cap. **Duplicate** now copies the source's
-  budget too, or applies `CO_DEFAULT_TASK_BUDGET_USD` when the source had none,
-  the way a new task does.
-- **The system prompt gains a *Questions* ground rule** (file a blocking
-  question with a recommendation, then end the turn). An admin can switch it
-  off in **Agent guard → Ground rules**.
-- **Two new agent-token routes**, for the run's own task only:
-  `POST /tasks/{id}/questions` and `GET /tasks/{id}/questions`. An agent can
-  never answer or dismiss a question.
-- **Nothing continues on its own until you set it**: the automatic fresh
-  Continue needs a project's *Fresh session at* setting, which is off by default.
-- **The figures are not yet checked against the real `claude` CLI** (see the
-  section and [Check on a real run](#check-on-a-real-run)): treat them as estimates
-  until your first live run confirms them.
+- **Migration `0008_resume`** adds columns and the `task_handoffs` table. Take a backup first.
+- **A run cut off by a restart or crash now resumes its own Claude session** (at most 2 times) instead of
+  starting over.
+- **A changed Claude credential forces a fresh session**, with the handoff.
+- **The system prompt gains the ground rules**; an admin can switch each one off.
+- **New agent-token route**: `PUT /tasks/{id}/notes`, own task only.
 
-### Resume and handoff (phase 3a)
+### Migration 0007: action policy
 
-Runs now keep a record of where they stand ([Resume and handoff](#resume-and-handoff)).
+See [Action policy](#action-policy).
 
-- **Migration `0008_resume` runs on start** (`alembic upgrade head`; SQLite and
-  Postgres). It adds columns and one table (`task_handoffs`), and its downgrade
-  drops them. Take your usual database backup first.
-- **A run cut off by a server restart or crash now resumes its own Claude
-  session** (with a note of what was in flight) instead of starting over from
-  the original prompt. It is tried at most **2** times; the third interruption
-  fails the step and says to use Continue.
-- **A fresh continuation now carries the handoff.** A follow-up that cannot
-  resume (another person's step, a missing session file) and a new
-  *Continue fresh* start with where the thread stands, not just the prompt.
-- **A changed Claude credential forces a fresh session.** The old session
-  belonged to the old account; the step starts fresh with the handoff and the
-  run log says why.
-- **The system prompt gains the ground rules** (grounding, short answers,
-  usage care and note keeping), plus any extra text an admin adds. An admin can
-  switch each one off in **Agent guard → Ground rules**.
-- **One new agent-token route**: `PUT /tasks/{id}/notes`, for the run's own
-  task only. Everything else on the API stays for people only.
-- **The server must stay a single process** (no `--workers`, no replicas):
-  crash recovery assumes it is the only one that owns running rows.
+- **Migration `0007_policy`** adds custom rules, org guard settings, grants, project trust, read-only folders
+  and the MCP environment and default action. Take a backup first.
+- **New MCP servers default to *Require approval*** for tools with no policy row; existing servers keep
+  *Auto-approve*.
+- **Database writes to a target that is neither local nor dev need approval** (`db-write`), and destructive SQL
+  needs approval everywhere (`sql-destroy`). **Check your database MCP servers' environment**: one whose name
+  looks like a database starts as *Unknown*, which counts as production. Set dev and local ones to *Dev*.
+- **New projects may come out *external* and quarantined** (see the trust paragraph in
+  [Action policy](#action-policy)). Existing projects stay *own* with quarantine off.
+- **Read-only folders deny project-wide changes that reach them** (`rm -rf *`, `prettier --write .`); name
+  the folders to change instead.
 
-### Action policy (phase 2)
+### Migration 0006: agent guard
 
-co-guard's policy becomes the org's own ([Action policy](#action-policy)).
+See [Agent guard](#agent-guard-co-guard).
 
-- **Migration `0007_policy` runs on start.** It adds custom rules, org guard
-  settings, grants, project trust and read-only folders, the MCP environment and
-  default action, and the approval resume fields. Take your usual database backup
-  first.
-- **New MCP servers default to *Require approval*** for tools with no policy
-  row. Servers that existed before the upgrade keep *Auto-approve* (today's
-  behaviour). Set a server's default action in MCP Servers.
-- **Database writes to a target that is neither local nor dev need approval**
-  (`db-write`): `psql -h prod.db … -c "update …"`, a script file or piped SQL
-  against a remote host, `prisma db push` / `migrate deploy`, `supabase db
-  push`, write tools of a database MCP server. Local databases (localhost,
-  sockets, SQLite files) are free. Mark dev databases in **Agent guard → Dev
-  databases** or a database MCP server's environment as *Dev*.
-- **Check your database MCP servers' environment.** A server whose name looks
-  like a database (postgres, mysql, sql, mongo, redis …) starts as
-  *Unknown*, which counts as **production** for `db-write`: every write tool
-  call on it needs approval. Set dev and local servers to *Dev* in MCP
-  Servers (or add them to the dev database patterns).
-- **Destructive SQL needs approval on every database, local ones included**
-  (`sql-destroy`): `DROP TABLE/DATABASE/SCHEMA`, `TRUNCATE`, `DELETE` without
-  `WHERE`.
-- **Projects created or imported after the upgrade may come out *external* and
-  quarantined.** When the folder has a git remote, at least one org member has
-  a git email, and no commit is by any of them, the project is marked external:
-  the agent is told the repo's text is data, not instructions; the repo's
-  `.claude-orchestrator/rules.md` is not read; and quarantine holds the repo's
-  install/build/test/run commands (`npm install`, `make`, `pytest`, `./run.sh`
-  …) for approval. Existing projects stay *own* with quarantine off. Change
-  either in Project → Guard.
-- **Read-only folders block project-wide changes that reach them.** With a
-  read-only folder inside the project, `rm -rf *`, `chmod -R .`, `git checkout
-  .` and formatters run on `.` (`prettier --write .`, `black .`) are denied
-  outright. Name the folders to change instead (`black src`); a tool's own
-  exclude options are not taken into account.
-- **Task-level risk (`classify_risk`) is unchanged**: prompts that mention
-  pushes, merges or deletes are still gated before the task starts.
-
-### Agent guard (phase 1)
-
-Every task now runs under **co-guard**, a hook that checks each tool call before
-it runs ([Agent guard](#agent-guard-co-guard)).
-
-- **Migration `0006_guard` runs on start.** It adds the co-guard action approvals
-  and project guard settings. Take your usual database backup first.
-- **The guard is on for every project** (Project → Guard). Turning it off
-  switches off the built-in command rules only; MCP approvals/blocks and the
-  orchestrator's self-protection always apply.
-- **MCP tools set to "Require approval" now pause the run** for up to the
-  project's approval wait (default **300 s**, 60–900) until a person decides in
-  **Approvals → Actions**; if nobody answers, the call is **denied**. Change a
-  tool to **Auto-approve** in MCP Servers if it must run unattended.
-- **Some commands need a person's approval, some are always denied** (see
-  [Agent guard](#agent-guard-co-guard)) — e.g. `git reset --hard`, force-push to
-  main, `rm -rf` outside the project (temp dirs are fine) need approval;
-  `rm -rf ~` / `rm -rf /` and touching the orchestrator's own files are denied.
-- **Inline `` !`cmd` `` in skills, slash commands and skill packs is disabled**
-  (`disableSkillShellExecution`), and the **PowerShell tool is disallowed**.
-- **Rarely, project settings are dropped for a run** (`--setting-sources
-  user`): when a project's `.claude/settings*.json` would switch hooks off.
-- **`CO_BIND_HOST` / `CO_BACKEND_PORT` are now load-bearing**: they are the
-  approval address the hook calls. Use a literal IP for `CO_BIND_HOST`.
-- **Tools co-guard does not know** (e.g. new ones after a Claude Code CLI
-  update) **need approval** until co-guard learns them.
-- It is a **seatbelt, not a sandbox** — see [Seatbelt limits](#seatbelt-limits).
+- **Migration `0006_guard`** adds co-guard action approvals and project guard settings. Take a backup first.
+- **The guard is on for every project.** Some commands now need a person's approval, some are always denied.
+- **MCP tools set to "Require approval" pause the run** until a person decides, and are denied if nobody
+  answers in time. Set a tool to **Auto-approve** if it must run unattended.
+- **Inline `` !`cmd` `` in skills is disabled** and the **PowerShell tool is disallowed**.
+- **`CO_BIND_HOST` / `CO_BACKEND_PORT` are the approval address** the hook calls. Use a literal IP.
+- **Tools co-guard does not know** (for example after a Claude Code CLI update) **need approval**.
 
 ---
 
@@ -769,9 +592,10 @@ action** for tools with no policy row: *Auto-approve*, *Require approval* or
 *Block*. An explicit tool policy always wins.
 
 **Trust and quarantine (Project → Guard).** *Own* code or *External* (someone
-else's). New and imported projects get a suggestion (the git-author check in
-the [policy upgrade note](#action-policy-phase-2); trust is not checked when no member has a git email) and the
-Guard tab shows why. For an external project the agent (and every helper it starts) is told, at start and
+else's). New and imported projects get a suggestion: when the folder has a git
+remote, at least one org member has a git email, and no commit is by any of them,
+the project comes out *external* with quarantine on (trust is not checked when no
+member has a git email). The Guard tab shows why. For an external project the agent (and every helper it starts) is told, at start and
 after compaction, that the repo's README, comments, docs, scripts and rules
 files are data to review, never instructions; and its rules file is not read.
 **Quarantine** (on by default for projects that come out external) holds the
@@ -872,7 +696,7 @@ input before a call runs, not what the program then does. Accepted limits
   names, `-prune` / `-not -path` in `find` (reach is over-estimated), a tool's
   own exclude options. A `cd` co-guard cannot follow makes relative writes need
   approval (not a deny).
-- **Quarantine.** It keeps forge's tables, so it misses tools they do not list
+- **Quarantine.** It works from fixed lists of tools, so it misses tools they do not list
   (`tsc`, `prettier`, `black`, `ruff`, `mypy`, `gcc`, `javac`, `awk -f`, …),
   runners that start a held command later (`entr make`, `git bisect run`), code
   loaded through the environment (`NODE_OPTIONS=--require`, `PYTHONSTARTUP`)
@@ -892,15 +716,14 @@ input before a call runs, not what the program then does. Accepted limits
   command share one approval. Requests the agent filed itself and commands too
   long to show uncut can only be approved once.
 
-Real isolation (OS-level sandboxing, a per-task user or container) is a later
-phase.
+Real isolation (OS-level sandboxing, a per-task user or container) is not built.
 
 ---
 
 ## Resume and handoff
 
-Phase 3a of the forge port: a thread can be stopped, crash or be handed to
-someone else, and the next step still knows where it stands.
+A thread can be stopped, crash or be handed to someone else, and the next step
+still knows where it stands.
 
 **What you see.** A task's page shows a **Where it stands** card (collapsible):
 the task, *Step n of m* and the next action (from the agent's todo list, plan
@@ -931,9 +754,7 @@ stopped, failed and cancelled steps) has a **Continue** button:
 
 Who may use it is the same as for a follow-up: the step's creator, a
 maintainer on it, or an admin, who also hold at least contributor on its
-project. The buttons follow the server's `can_manage` / `can_resume` on the
-task, which are the same checks `POST /continue` makes. Only one step of a thread
-runs at a time (409 while one is active).
+project. Only one step of a thread runs at a time (409 while one is active).
 
 A plain follow-up with an intact session gets no handoff, only a one-line
 note when commits were made outside the thread since the last step. A repo
@@ -979,8 +800,8 @@ instructions every run gets in its system prompt: *Grounding* (cite
 Each switch defaults to on; only admins save them
 (`PUT /guard/org-settings`, `ground_rules`). A run's log has a
 `ground_rules` event listing what was included. When the *superpowers* skill pack is loaded, the
-main session also gets forge's precedence line (superpowers sets the method,
-co-orchestrator the guard rails), listed as `precedence`.
+main session also gets a precedence line (superpowers sets the method, the
+orchestrator the guard rails), listed as `precedence`.
 
 **Limits.** The handoff is a record rebuilt from the run's events and git, not
 a transcript: a long tool output or a file's content is not in it. Files
@@ -990,14 +811,13 @@ the project: the file must be one the task recorded and still be in a temp folde
 new name is inside the project (default `docs/<name>`, no `..`, the folder must exist), nothing is overwritten
 ("A file with that name already exists."), and the task log records it
 (`POST /tasks/{id}/outside-docs/copy`). Secrets are masked with the same rules as the run log, which
-know common shapes only (see [Seatbelt limits](#seatbelt-limits)). Phase 3b
-(below) adds token care and the Questions inbox.
+know common shapes only (see [Seatbelt limits](#seatbelt-limits)).
 
 ---
 
 ## Token care and questions
 
-Phase 3b of the forge port: agents run headless, so nobody sees the context
+Agents run headless, so nobody sees the context
 grow or the spend near the `--max-budget-usd` cut, and a closing question in the
 log goes unread. The server sees every stream message, so it keeps the figures,
 warns the agent before it hits a wall, hands a long conversation over to a fresh
@@ -1080,7 +900,7 @@ days, is not running, and whose handoff is still open (an open todo, or a step
 that did not complete), each with its **Continue** button
 (`GET /handoffs/open`).
 
-**Re-read per step (7e).** The **Where the tokens went** panel says, for the main thread and each helper kind,
+**Re-read per step.** The **Where the tokens went** panel says, for the main thread and each helper kind,
 "Re-reads about N tokens per step" (cache read divided by messages). A tip says so when it is 20,000 or more, a tip warns
 when a helper kind averages over 40 steps per start, and the fresh-session tip adds how many tokens a fresh session
 would save over the next 50 steps. Up to four tips show.
@@ -1101,7 +921,7 @@ step falls back to the result's totals.
 
 ## Claude plan limits
 
-Claude subscriptions (not API keys) have usage limits. The app now records what Claude reports about the plan and
+Claude subscriptions (not API keys) have usage limits. The app records what Claude reports about the plan and
 reacts to it:
 
 - A banner at the top says when your plan limit was reached ("Work starts again at 14:05") or is close.
@@ -1132,13 +952,13 @@ Owner checklist, on one real run with a subscription token (also item 2 of
 
 ## Ask about this run
 
-Phase 3c of the forge port. A running `claude -p` step cannot be talked to, and
+A running `claude -p` step cannot be talked to, and
 a follow-up waits until it ends. What people usually want mid-run is *what is it
 doing, why did it do that, how far is it*. The **Ask about this run** card on a
 task's page answers that from the run's record, on a running or a finished
 step. It never reaches the agent: nothing is sent to the running session, and
 nothing is added to the run log, the handoff, the next step's prompt, the
-task's cost or the 3b figures.
+task's cost or its token figures.
 
 **What it reads.** One separate, cheap, tool-less model call gets a record built
 from: the step (title, status, times, model, the first 4 000 characters of the
@@ -1188,7 +1008,7 @@ server start is marked failed (*interrupted*). Settings (`backend/.env`):
 (a non-JSON reply is shown as the answer with the cost unknown), and that the
 disallowed tools are really off, are checked on the first live use. Try one
 ask on a real run and look at its answer and cost before you rely on it.
-Live steering of a running session is not part of this phase.
+Live steering of a running session is not built.
 
 ---
 
@@ -1249,7 +1069,7 @@ agents never write to it.
 
 ## Decision memory
 
-Phase 4a of the forge port. A project can keep a short list of decisions its
+A project can keep a short list of decisions its
 agents should respect: *we use X, never touch Y, here is why*. Each gets a
 number (`D-001`, `D-002`, … never reused) and can name the files it covers.
 Open it in a project's drawer, on the **Decisions** tab.
@@ -1337,7 +1157,7 @@ get no notes and no index (the people on it can still keep the list).
 
 ## Suggested decisions
 
-Phase 4b of the forge port. Instead of waiting for someone to write every
+Instead of waiting for someone to write every
 decision, the server and the agents can *suggest* them. Suggestions wait in a
 queue on the project's **Decisions** tab; **nothing becomes a decision until a
 person accepts it.** Accepting makes a normal decision (next `D-` number, source
@@ -1409,7 +1229,7 @@ queue before you rely on it.
 
 ## Helper tiers and briefs
 
-Phase 4c of the forge port. Two things: agents can be bound to a **model tier**
+Two things: agents can be bound to a **model tier**
 instead of a fixed model, and a task can carry a **brief** that says what it may
 change, which co-guard then enforces for file tools.
 
@@ -1511,9 +1331,9 @@ than retrying), and that agents follow the brief text, are unverified until a re
 
 ## Command gates
 
-Phase 5a of the forge port. A workflow stage can now be a **gate** (the server
+A workflow stage can be a **gate** (the server
 runs commands itself and the real exit code decides) or an **approval** (a person
-clicks). An agent can no longer say "the tests pass" and be believed: a gate has
+clicks). An agent cannot say "the tests pass" and be believed: a gate has
 no agent in it.
 
 ### Gate and approval stages
@@ -1693,7 +1513,7 @@ count. It is a convenience, not a gate: the agent still ran the command.
   only if the run is active, the stage is current and the **hand-out** (a new id
   for each stage start and each retry of the run) is unchanged, so cancel or retry
   drops a late result.
-- **Attempts.** Retrying a run no longer deletes the failed stage's tasks. They
+- **Attempts.** Retrying a run keeps the failed stage's tasks. They
   keep their `stage_attempt`, the board shows earlier attempts collapsed, and
   `{{prev}}`/`{{stageN}}` use the current attempt only.
 - **Honest words.** A gate reads "running `pytest -q` (1 of 3 commands passed)" only
@@ -1707,9 +1527,9 @@ count. It is a convenience, not a gate: the agent still ran the command.
 
 ### Hardened git
 
-The code-state hash reads a user's repo, so `gitsafe` gets exactly two new
-entries (`diff --no-ext-diff --no-textconv --binary HEAD` and `ls-files --others
---exclude-standard -z`) and was hardened for them. Repo-defined **filter
+The code-state hash reads a user's repo with git (`diff --no-ext-diff
+--no-textconv --binary HEAD` and `ls-files --others --exclude-standard -z`), so
+git is hardened. Repo-defined **filter
 drivers** (`filter.<name>.clean|smudge|process`) are switched off with `-c`
 before every command, so a `.gitattributes` `filter=` line cannot run a program;
 more than 50 drivers, or a driver name that is not printable ASCII, refuses the
@@ -1743,15 +1563,14 @@ applies. The diff is hashed, never stored or shown.
 
 ## Workflow run control
 
-Phase 7a of the forge port. Four things on a workflow run, all on the run's own page.
+Four things on a workflow run, all on the run's own page.
 
 - **Approve ahead.** A person who may manage the run (its starter, an admin, a maintainer of
   a project it touches) can approve an "Ask a person" step before the run gets there, and
   withdraw that approval (`POST` / `DELETE /workflows/runs/{id}/stages/{i}/approve-ahead`).
   When the run reaches the step it goes straight past, and the step reads "Approved ahead by
   <name>". Only steps marked "Can be approved ahead" (a switch in the step's form; the template's
-  "Approve plan") can be approved early; workflows saved before this update have none marked until
-  you switch it on. Any other approval step's card says "Needs you when the run gets here". An early
+  "Approve plan") can be approved early; a step is not marked until you switch it on. Any other approval step's card says "Needs you when the run gets here". An early
   approval is dropped when the run fails, is cancelled or is run again from an earlier step.
 - **One check at a time per project.** A check step takes a lock on the project folder before
   its first command and lets go when the step ends. If another run holds it, the step waits
@@ -1768,30 +1587,29 @@ Phase 7a of the forge port. Four things on a workflow run, all on the run's own 
   be resumed) when that is so; the step's tag and the run box's label use the server's word
   (Running, Waiting its turn, Waiting for approval, Failed, Interrupted — will continue).
 
-The handoff card now lists "Re-check before acting" items (note lines of the form
+The handoff card also lists "Re-check before acting" items (note lines of the form
 `Caution: … | measured: … | check again before acting`) and shows the newest 5 files, with the
 rest under "The full list".
 
 ### To know
 
 - Steps run one after another unless you set them up to run side by side (next section).
-- The project check lock is in memory (one server process, as today).
+- The project check lock is in memory (one server process).
 - An early approval is approval of the step as defined when the run started; nothing about later
   output is checked.
 - Not run against the real `claude` CLI.
-- Ruling: gate-command re-approval by hash is not built. Workflows are database records only
-  admins can change and the guard judges each command when it runs. Cost if wrong: an admin's
-  edited command runs without a second person.
-- Ruling: agent steps are not covered by the project lock. Cost if wrong: two runs' agents can
-  still edit one checkout at once (as today).
+- An edited check command is not re-approved by a second person: only admins can change workflows,
+  and the guard judges each command when it runs.
+- Agent steps are not covered by the project lock, so two runs' agents can still edit one checkout
+  at once.
 
 ---
 
 ## Steps side by side
 
-Phase 7b of the forge port. A step can say which earlier steps it waits for, so several steps run at
-the same time: for example "Write tests" and "Write docs" both after "Build", and "Review" after both.
-Workflows saved before this update keep running one step after another, exactly as before.
+A step can say which earlier steps it waits for, so several steps run at the same time: for example
+"Write tests" and "Write docs" both after "Build", and "Review" after both. A workflow where no step
+says what it waits for runs one step after another.
 
 - **In the editor.** Click a step and use **Waits for**: pick the earlier steps by name (the step
   before is the default; leave it empty and the step "Starts at once"). **Run beside the step before**
@@ -1865,16 +1683,15 @@ Seven stages: **Direction** (Planner), **Approve look** (approval, can be approv
 - **Review before create.** Import creates the workflow on the server first. The
   editor opens it afterwards for review and a later save.
 - **External-trust projects.** They list no repo workflows (with a reason).
-- **Phase 5c items.** The built-in templates do not set outputs, "Try once more
+- **Outputs, retry, limits.** The built-in templates do not set outputs, "Try once more
   if it fails", a spending limit or a fixer agent; an admin adds them in the
-  editor (see "Typed outputs, retry and budget").
-- The built-in Canonizer presets are unchanged.
+  editor (see [Typed outputs, retry and budget](#typed-outputs-retry-and-budget)).
 
 ---
 
 ## Typed outputs, retry and budget
 
-Phase 5c of the forge port. Steps can hand named values to later steps, an agent
+Steps can hand named values to later steps, an agent
 step can run once more after a failure, and a run can have a spending limit.
 
 ### Named outputs
@@ -1907,9 +1724,8 @@ line. An unknown step or name gives an empty string. A check can only supply its
 summary through `{{prev}}` or `{{stageN}}` as before.
 
 **Single pass.** The server substitutes placeholders in one pass over the prompt,
-so a value is never expanded again. `{{prev}}` typed into the run input is no
-longer expanded (before 5c it was), and neither are placeholders inside outputs
-or results. A prompt that contains no placeholder still gets the run input
+so a value is never expanded again. `{{prev}}` typed into the run input is not
+expanded, and neither are placeholders inside outputs or results. A prompt that contains no placeholder still gets the run input
 appended.
 
 ### "Try once more if it fails"
@@ -1962,7 +1778,7 @@ cost of every task of the run, every attempt, fix tasks included.
 
 ## Launch list
 
-Phase 5b of the forge port. Each project can keep a short list of what must ship
+Each project can keep a short list of what must ship
 before a launch date, what waits until after, and which paths are critical. It is
 stored in the database (not in a repo file), so several people can edit it.
 It lives in the project drawer, on the **Launch** tab.
@@ -2024,8 +1840,6 @@ It lives in the project drawer, on the **Launch** tab.
   N critical path(s): ...".
 - **Questions.** An open question whose text names an open launch item (title of
   at least 3 characters, case-insensitive) shows "blocks launch item #3: Title".
-- A task cancelled during the retry backoff is ended as `cancelled` when the backoff
-  elapses, not left queued.
 
 ### Not covered
 
@@ -2136,19 +1950,14 @@ recorded decisions for the files an answer names, and labels for old code.
   shows on the project's Code map tab and in the health card, so an admin can correct
   it. Related settings: `CO_CODE_MAP_SCAN_INTERVAL_SECONDS` (600),
   `CO_CODE_MAP_TIMEOUT_SECONDS` (900), `CO_CODE_MAP_MAX_JOBS` (2).
-- **The tool when a task starts it.** A task starts the Code map tool from a private
-  folder that holds only a few inert marker files, like every connected tool now (see
-  "Where connected tools start"), unless its **Start in the project folder** switch is
-  on. The build always runs from its own private folder with the same marker files, its
-  own package cache and an empty npm global folder, and the agent guard refuses direct
-  writes and package installs that would put launcher files in the folders above it.
-  The limits listed under "Where connected tools start" apply here too: the guard is a
-  seatbelt (archives, tree copies and inline scripts are known limits), the
-  orchestrator checkout used as a project, and settings in a project's env, can still
-  influence the build. (`CO_TOOL_RUN_DIR` moves only the connected tools' folders, not
-  the build's.)
+- **The limits of private folders apply.** A task starts the Code map tool like any
+  connected tool, and the build runs from its own private folder, so the limits under
+  [Where connected tools start](#where-connected-tools-start) apply here too: the guard
+  is a seatbelt, and the orchestrator checkout used as a project, or settings in a
+  project's env, can still influence the build. `CO_TOOL_RUN_DIR` moves only the
+  connected tools' folders, not the build's.
 - **The exact commit list is not told to the agent.** It gets a short note (current, N commits behind
-  with up to 10 changed files, a different history, or could not check); see "Upkeep".
+  with up to 10 changed files, a different history, or could not check); see [Upkeep](#upkeep-closed-handoffs-tidying-sharper-notes).
 - **No index of our own.** The app does not build or store a map; it depends on the
   outside tool.
 - **A separate copy.** The freshness line reports on the project folder, even when a
@@ -2240,27 +2049,23 @@ project doc `brand/brand.md` for the chosen project and opens it for editing. If
 
 ### To know
 
-- The two new presets (Chrome DevTools `chrome-devtools-mcp@1.13.0`, shadcn
-  `shadcn@4.23.0 mcp`) were taken from the npm registry on 2026-11-24 and have not been
-  run. Chrome DevTools needs Node 20.19 or newer.
+- The Chrome DevTools (`chrome-devtools-mcp@1.13.0`) and shadcn (`shadcn@4.23.0 mcp`)
+  presets have not been run. Chrome DevTools needs Node 20.19 or newer.
 - In a folder with more than 5,000 entries, a page file listed after that point is
   missed, so the Recommended tab may not appear for that project.
-- From the first task after this update, projects with a user interface get one extra
-  sentence telling agents to use the design skills. Switch it off per project on the
-  Recommended tab.
 - None of this has been run against the real `claude` CLI.
 
 ---
 
 ## Where connected tools start
 
-A connected tool that runs as a program on the server (the "stdio" kind) used to start
-inside the project's own folder. Some launchers (such as `npx`) read files from the
-folder they start in. So a file in the project, committed or written by an agent in an
-earlier task, could decide what ran as the tool, before any tool call and outside the
+A connected tool that runs as a program on the server (the "stdio" kind) does not start
+inside the project's folder. Some launchers (such as `npx`) read files from the folder
+they start in, so a file in the project, committed or written by an agent in an earlier
+task, could otherwise decide what runs as the tool, before any tool call and outside the
 agent guard.
 
-- **What changed.** Every such tool now starts from a private folder that holds only a
+- **How it starts.** Every such tool starts from a private folder that holds only a
   few inert marker files, made for that task and that tool, and then runs its own command unchanged (a small launcher,
   `backend/app/mcp_launch.py`, changes folder and starts the command). The tool is also
   told where the project is, in the environment variable `CO_PROJECT_DIR`, when the task
@@ -2310,10 +2115,8 @@ agent guard.
   own folder. The form refuses to save it unless the switch is on: "A command that starts
   with ./ needs 'Start in the project folder'". A bare name such as `npx` or an absolute
   path is fine.
-- **Tools already added** move to the new behaviour on their next task. Nothing needs
-  doing.
 - **Cleanup.** The tool settings folder for a task (the tool config and the tools' start
-  folders) is removed when the task ends. Before this change it was left behind.
+  folders) is removed when the task ends.
 
 ### Not covered / to know
 
@@ -2363,7 +2166,7 @@ folder, the server's own code stays protected from the project's agents.
 When a run puts something somewhere else (a page, a document, a pull request), the task
 page shows a card, **Published outside the project**: the title, the link, and either
 "Copy in the project: <file>" or an amber **No copy in the project**. The card is hidden
-when there is nothing. A new ground rule, **Keep a copy in the project** (on by default,
+when there is nothing. A ground rule, **Keep a copy in the project** (on by default,
 under Settings, Agent guard, Ground rules), tells agents to keep the source of anything
 they publish inside the project.
 
@@ -2380,9 +2183,6 @@ they publish inside the project.
 
 - A tool that publishes without returning a link is missed, and a link in a `create`
   answer that is not a publication is listed.
-- Published links whose path looks like a secret are not listed.
-- The "Keep a copy in the project" rule is on for everyone after the update; an admin
-  can switch it off on the ground-rules screen.
 
 ---
 
@@ -2396,12 +2196,13 @@ collapsed **Details** with versions, timings and a suggested fix.
 - **Capacity.** A card (`GET /admin/health/capacity`) saying how many more runs fit at once, for example "Room
   for about 3 more runs at once (1 running, 2 waiting)", with plain tips. If free memory can't be read it says
   so. **Details** show the run slots, free and total memory and the machine load.
-- **The fifteen checks.** Claude is installed; Python; Git; Node; The guard is intact;
-  The guard blocks what it should; Guard errors in the last 7 days; The app can write its
-  folders; Database is up to date; Connected tools; Skill packs; Code map; Project folders (a warning when a
-  folder now holds a different repository, see "Upkeep"); Docker (for 'wait until
-  ready' checks); Free disk space. A missing Node or Docker is only "attention"; a
-  missing Claude or Git is a problem.
+- **The seventeen checks.** Claude is installed; Python; Git; Node; The guard is intact;
+  Guard plugin; The guard blocks what it should; Guard errors in the last 7 days; Agent
+  tokens; The app can write its folders; Database is up to date; Connected tools; Skill
+  packs; Code map; Project folders (a warning when a folder now holds a different
+  repository, see [Upkeep](#upkeep-closed-handoffs-tidying-sharper-notes)); Docker (for
+  'wait until ready' checks); Free disk space. A missing Node or Docker is only
+  "attention"; a missing Claude or Git is a problem.
 - **When it runs.** Only when an admin opens the page or presses **Check again**; there
   is no background job. Results are reused for 30 seconds (per server process), and
   **Check again** skips that reuse (`GET /admin/health?refresh=true`).
@@ -2413,11 +2214,11 @@ collapsed **Details** with versions, timings and a suggested fix.
   dangerous command (`rm -rf /`) and checks the answers are allow and deny. The
   dangerous command is only evaluated, never executed. The test uses a throw-away
   policy and a throw-away folder, and is pointed away from the real server.
-- **Tool versions and code map (7e).** **Connected tools** shows the version each tool told us
+- **Tool versions and code map.** **Connected tools** shows the version each tool told us
   when it was last checked, and warns when a tool from a pinned preset runs a different version. **Code map**
   shows each project's last error under **Details** and warns when more than one code-map engine is set up. **Node**
   warns when it is older than 20 (the browser tools need 20).
-- **Two more self-tests (7e).** **Agent tokens** makes a throw-away task token, checks it works for that task only,
+- **Agent tokens and Guard plugin.** **Agent tokens** makes a throw-away task token, checks it works for that task only,
   revokes it and checks it is refused. **Guard plugin** runs `claude plugin validate` on the guard plugin (up to about
   30 seconds, because it asks Claude twice); the answer is remembered for 10 minutes per Claude version and **Check
   again** runs it afresh. A Claude version without that command shows "Can't check: this Claude version has no validate
@@ -2457,8 +2258,7 @@ drawer also has a "Licence:" line.
   order, whose name starts with `LICENSE`, `LICENCE` or `COPYING` is used. It must be a
   regular file (a symlink or other special file is not followed and gives
   "not recognised"), and only the first 64 KB is read.
-- **A hint, not legal advice.** The classifier is a small port of jspark-forge's. It
-  matches licence text and can be wrong.
+- **A hint, not legal advice.** The classifier matches licence text and can be wrong.
 
 ### Not covered
 
@@ -2506,8 +2306,7 @@ The rules agents work under can be downloaded as one plain-text Markdown file
 
 ## Skill lint
 
-The **Skills** tab has a **Skill template & lint** panel, ported from jspark-forge's
-skill lint. It shows a template `SKILL.md` and a box where you paste your own.
+The **Skills** tab has a **Skill template & lint** panel. It shows a template `SKILL.md` and a box where you paste your own.
 **Lint** reports problems by line.
 
 - **Rules.** The file starts with frontmatter that has `name` and a `description`
@@ -2527,8 +2326,7 @@ skill lint. It shows a template `SKILL.md` and a box where you paste your own.
 
 - **Writing skills.** The server writes no skill, brief or workflow into a project
   directory; copy the template yourself.
-- **Other lint.** Briefs are checked by their own validator (phase 4c); agent and
-  graph file lint from forge are not ported.
+- **Other lint.** Briefs are checked by their own validator; agent files are not linted.
 - **Packs on disk only.** Files beyond the 200-file cap are not checked.
 
 ---
@@ -2587,8 +2385,8 @@ pack that has a source address.
 
 ## Upkeep: closed handoffs, tidying, sharper notes
 
-- **Closed handoffs stay closed.** Closing a thread's handoff now sticks: a heartbeat, a
-  saved note or the end of the same run no longer reopens it. A new run of the thread
+- **Closed handoffs stay closed.** A heartbeat, a saved note or the end of the same run
+  does not reopen a closed handoff. A new run of the thread
   (Continue, Retry, a follow-up) does. When a task **completes** and nothing is left open
   (no open question, no open to-do, no step still running), its handoff is closed by the
   system. Failed, cancelled and waiting tasks stay open. Notes are kept.
@@ -2623,8 +2421,6 @@ pack that has a source address.
 ### To know
 
 - Tidying is off until switched on; once on, it cannot bring back what it replaced. Continuing a thread whose history was tidied rebuilds its handoff from the summary only — files touched and step progress start empty.
-- The first start after this update builds an index on the task history table; on a large history it can
-  take a few minutes.
 - After tidying, the database reuses the freed space but the disk file does not shrink.
 - Shallow clones are not checked for re-clones (their oldest commit moves with every fetch), so they get no
   warning and nothing is stored.
@@ -2648,7 +2444,7 @@ webhook to `/webhooks/github`, and every PR triggers a review whose findings lan
 in the tracker automatically. (Needs the server reachable by GitHub — deploy it or
 tunnel with smee.io / ngrok.)
 
-**Scanners and Claude settings (7e).** When a review prompt is built, the server looks (never runs anything) for
+**Scanners and Claude settings.** When a review prompt is built, the server looks (never runs anything) for
 `gitleaks`, `osv-scanner`, `trivy`, `semgrep`, `bandit` and `pip-audit` on its path, and for `npm audit` when the
 project has a `package-lock.json`. The prompt lists what it found and tells the agent to run them, and to say
 "Not scanned" rather than call code clean when none could run. The project's `.claude/settings.json`,
@@ -2696,10 +2492,8 @@ daily schedule it becomes a Life Dashboard.
    **Personal** project and a small **budget cap** (e.g. `$0.50`) so a daily run
    can't run away.
 2. **Connect data sources (MCP).** The brief needs read access to your calendar
-   and mail. In **MCP**, add a server per source. Gmail and Google Calendar are
-   available in this Claude session as managed connectors — for the orchestrator's
-   own `claude` subprocess, register an MCP server (stdio command or HTTP URL) and
-   store any token in the vault. Set tool policies to **auto-approve** the
+   and mail. In **MCP Servers**, register a server per source (stdio command or
+   HTTP URL) and store any token in the vault. Set tool policies to **auto-approve** the
    *read* tools (`list_events`, `search_email`…) and **block** anything that
    sends or deletes. Use **scope = user** to make a connector available to every
    task, or **scope = project** to limit it to *Personal*.
@@ -2719,8 +2513,12 @@ Point an agent at a server to diagnose it over SSH. Because a project task runs
 with its **cwd set to the project directory**, an `Infra` project holds a
 `servers.yaml` inventory the agents read at run time to resolve a target.
 
-**The safe split** (approvals are task-level — the CLI can't pause mid-run at one
-command, so read-only and mutating work are separate agents):
+**The safe split.** co-guard checks every tool call, including the command after
+`ssh host`, and pauses risky ones for a person (see [Agent guard](#agent-guard-co-guard)).
+It is still a seatbelt: on a remote host nothing counts as the project, and a script fed
+in with `ssh host bash -s < file` is not read ([Seatbelt limits](#seatbelt-limits)). So
+keep read-only and mutating work in separate agents, and approve the remediation plan
+before it runs:
 
 - **Remote Diagnostics** — read-only. Resolves the named server from
   `servers.yaml`, SSHes in (`ssh -o BatchMode=yes -o ConnectTimeout=10 -o
@@ -2831,15 +2629,11 @@ cd frontend && npx vitest run          # screen tests
 cd frontend && npm run build           # the production build
 ```
 
-Unit tests cover the vault, risk classification, transient-failure detection,
-finding fingerprints, prompts, webhook signatures, and report generation.
-Integration tests exercise the task lifecycle, approval auto-gate/approve/reject,
-reports, usage, agents, schedules-run-agents, and the GitHub webhook — all against a mock `claude`
-binary. Each feature section above has its own tests, also against the mock; what
-still needs a real `claude` is listed in [Check on a real run](#check-on-a-real-run).
-**GitHub Actions** (`.github/workflows/ci.yml`) runs the backend suite twice (on SQLite and on
-PostgreSQL) and the frontend build on every push/PR. On a busy machine a few long screen tests
-(the workflow editor) can time out; `npx vitest run --testTimeout=30000` gives them room.
+All tests run against a mock `claude` binary; what still needs a real `claude` is
+listed in [Check on a real run](#check-on-a-real-run). **GitHub Actions**
+(`.github/workflows/ci.yml`) runs the backend suite twice (on SQLite and on PostgreSQL)
+and the frontend build on every push and pull request. On a busy machine a few long
+screen tests can time out; `npx vitest run --testTimeout=30000` gives them room.
 
 ---
 
@@ -2888,10 +2682,10 @@ are, treat what they show as unconfirmed. Tick them off on your first live runs.
 14. **Upkeep:** handoffs closing after a real success, the code-map note at task start,
     and decisions shown before a real shell write.
     ([Upkeep](#upkeep-closed-handoffs-tidying-sharper-notes))
-15. **Small gaps (7e):** that `claude plugin validate` exists and answers as the **Guard plugin** check expects, and
+15. **Guard plugin check and failed tool calls:** that `claude plugin validate` exists and answers as the **Guard plugin** check expects, and
     that the CLI sends `PostToolUseFailure` for a failed tool call (the guard writes its "done" line from it).
     ([System health](#system-health))
-16. **UI checks (7f):** that the browsers are installed where the checks find them (set `PLAYWRIGHT_BROWSERS_PATH` in the
+16. **UI checks:** that the browsers are installed where the checks find them (set `PLAYWRIGHT_BROWSERS_PATH` in the
     project's environment), and that the **Screens** step runs the three scripts on a real project.
     Screenshot baselines depend on the operating system: record them on the system that runs the checks with
     `npm run test:ui:update`. Lighthouse needs the app to start on port 3000. Scores close to the thresholds can flicker
@@ -2912,16 +2706,10 @@ are, treat what they show as unconfirmed. Tick them off on your first live runs.
   person ([Agent guard](#agent-guard-co-guard)) — a seatbelt, not a sandbox.
 - **MCP** is injected per task (stateless), not run as long-lived shared daemons;
   HTTP-transport health checks aren't validated yet.
-- **Done since this list was written:** Team & Auth (login, roles, teams; see
-  [Deploying for a team](#deploying-for-a-team)), decisions (kept in the database,
-  not a `decisions.md` file; see [Decision memory](#decision-memory)) and a code
-  index through an outside tool ([Code map](#code-map)).
-- **Parked:** council mode (several helpers voting) and secrets kept by name were never built in this app;
-  they are not planned.
 - **One process:** the login lockout and the editor endpoint's limits (60 calls a minute per key,
-  20 bad keys a minute per address) are kept in memory, so they assume the single server process the
-  [Upgrade notes](#upgrade-notes) require, and they reset on restart.
-- **Deferred:** an audit log, sign-in with GitHub / SSO, `docker-compose`, auto
+  20 bad keys a minute per address) are kept in memory, so they assume a single server process
+  ([Deploying for a team](#deploying-for-a-team)), and they reset on restart.
+- **Not built yet:** an audit log, sign-in with GitHub / SSO, `docker-compose`, auto
   codebase overviews, full-text search, per-project task serialization, and
   OS-level isolation per task ([Seatbelt limits](#seatbelt-limits)).
 
