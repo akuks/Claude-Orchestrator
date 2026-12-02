@@ -80,18 +80,18 @@ async def ensure_agents(s, project_id: str, template_key: str, user) -> dict[str
 
 def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str, test_command: str,
                  include_tests: bool) -> list[dict]:
-    """The template's stages with agents by id and every gate on the project. The test step runs
-    `test_command`; without tests (include_tests false, or no test command) every gate step is left out — the UI
-    template's Screens check included, since it is a check of the same built code."""
+    """The template's stages with agents by id and every gate on the project. The Test step runs `test_command`;
+    without tests (include_tests false, or no test command) only the Test step is left out — other checks (the UI
+    template's Screens) stay (spec ruling 2)."""
     tests = include_tests and bool((test_command or "").strip())
     out = []
     for st in copy.deepcopy(_template(template_key)["stages"]):
         if spec.stage_kind(st) == "gate":
-            if not tests:
-                continue
-            st["project"] = project_id
             if st.get("name") == "Test":
+                if not tests:
+                    continue
                 st["run"] = [test_command]
+            st["project"] = project_id
         for item in st.get("items") or []:
             item["agent"] = agents[item["agent"]].id
         out.append(st)

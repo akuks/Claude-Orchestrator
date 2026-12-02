@@ -174,11 +174,17 @@ def test_make_build_workflow_shapes(client):
             assert "gate" not in [st.get("kind", "agent") for st in empty.stages]
             rows = (await s.execute(Workflow.__table__.select().where(Workflow.build_id == b.id))).all()
             assert len(rows) == 1
-            # the UI template also drops its Screens check with the tests
+            # without tests only the Test step goes: the UI template keeps its Screens check (spec ruling 2)
             b.template = "ui"
             await setup.ensure_agents(s, pid, "ui", user)
-            ui = await setup.make_build_workflow(s, b, include_tests=False)
-            assert "gate" not in [st.get("kind", "agent") for st in ui.stages]
+            for flag, cmd in ((False, "pytest -q"), (True, "")):
+                b.test_command = cmd
+                ui = await setup.make_build_workflow(s, b, include_tests=flag)
+                gates = [st for st in ui.stages if st.get("kind") == "gate"]
+                assert [g["name"] for g in gates] == ["Screens"] and gates[0]["project"] == pid
+            b.test_command = "pytest -q"
+            ui = await setup.make_build_workflow(s, b, include_tests=True)
+            assert [st["name"] for st in ui.stages if st.get("kind") == "gate"] == ["Test", "Screens"]
             await s.rollback()
             assert (await s.get(Project, pid)) is not None
 

@@ -30,6 +30,7 @@ from . import (
     DEFAULT_TEMPLATE,
     FAILED,
     FINAL_READY,
+    FINAL_REVIEW,
     FINISHED,
     M_FAILED,
     M_PENDING,
@@ -404,6 +405,15 @@ async def approve_plan(s, build, user, version, milestones: list | None = None,
 
 _UNSET = object()
 
+# Where an edit of the pending milestones takes effect: not while planning (the plan would overwrite it), not in the
+# final review (Accept would complete milestones that never ran; add them with add_milestones there).
+MILESTONE_EDITABLE = frozenset({PLAN_READY, RUNNING, PAUSED, WAITING})
+_NO_EDIT = {
+    PLANNING: "The plan is still being written, so the milestones cannot be changed yet",
+    FINAL_REVIEW: "The final review is running, so the milestones cannot be changed; add milestones after it",
+    FINAL_READY: "The final review is done; use Add milestones to add more",
+}
+
 
 async def edit_build(s, build, user, version, *, title=_UNSET, stop_mode=_UNSET, budget_usd=_UNSET,
                      test_command=_UNSET, milestones=_UNSET) -> Effects:
@@ -426,6 +436,8 @@ async def edit_build(s, build, user, version, *, title=_UNSET, stop_mode=_UNSET,
         build.test_command = _check_test_command(test_command)
         said.append("the test command")
     if milestones is not _UNSET:
+        if build.status not in MILESTONE_EDITABLE:
+            raise _conflict(_NO_EDIT.get(build.status, "The milestones cannot be changed now"))
         if milestones is None:
             raise _invalid("milestones must be a list")
         _set_milestones(build, _replace_pending(build, milestones))

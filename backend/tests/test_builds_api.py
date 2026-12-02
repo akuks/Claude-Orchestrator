@@ -458,3 +458,33 @@ def test_project_delete_removes_its_builds(world):
             return await s.get(ProjectBuild, b["id"])
 
     assert _run(go()) is None
+
+
+@pytest.mark.parametrize("status", ["planning", "final_review", "final_ready"])
+def test_milestone_edits_refused_when_they_cannot_take_effect(world, status):
+    """While planning the plan would overwrite the edit; in final review Accept would complete milestones that never
+    ran (adding goes through add-milestones there). Other settings stay editable."""
+    w = world
+    b = _plan_ready(w)
+    _set(b["id"], status=status)
+    b = w["c"].get(f"/builds/{b['id']}").json()
+    url = f"/builds/{b['id']}"
+    r = w["c"].patch(url, json={"version": b["version"], "milestones": [{"title": "Sneaked in"}]})
+    assert r.status_code == 409 and "milestones" in r.json()["detail"]
+    got = w["c"].get(url).json()
+    assert [m["title"] for m in got["milestones"]] == ["Part 1", "Part 2", "Part 3"] and got["version"] == b["version"]
+    r = w["c"].patch(url, json={"version": b["version"], "title": "Renamed", "stop_mode": "ends", "budget_usd": 9})
+    assert r.status_code == 200, r.text
+    assert (r.json()["title"], r.json()["stop_mode"], r.json()["budget_usd"]) == ("Renamed", "ends", 9)
+
+
+@pytest.mark.parametrize("status, kind", [("plan_ready", None), ("running", None), ("paused", None),
+                                          ("waiting", "milestone_done")])
+def test_milestone_edits_allowed_where_they_take_effect(world, status, kind):
+    w = world
+    b = _plan_ready(w)
+    _set(b["id"], status=status, waiting_kind=kind)
+    b = w["c"].get(f"/builds/{b['id']}").json()
+    r = w["c"].patch(f"/builds/{b['id']}", json={"version": b["version"], "milestones": [{"title": "Only"}]})
+    assert r.status_code == 200, r.text
+    assert [m["title"] for m in r.json()["milestones"]] == ["Only"]
