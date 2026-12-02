@@ -109,7 +109,7 @@ plugin (MIT); see
 
 ```
 frontend/  React + Vite + Ant Design + ECharts dashboard
-backend/   FastAPI + async SQLAlchemy (SQLite or PostgreSQL) + in-process asyncio worker pool
+backend/   FastAPI + async SQLAlchemy (PostgreSQL) + in-process asyncio worker pool
 ```
 
 - **Worker manager** spawns `claude --print --output-format stream-json` per task
@@ -118,18 +118,31 @@ backend/   FastAPI + async SQLAlchemy (SQLite or PostgreSQL) + in-process asynci
   (rate limit / overload / network) are auto-retried with exponential backoff.
 - **Streaming** is an in-memory pub/sub broker over WebSocket; every event is also
   persisted so a reconnecting client replays what it missed.
-- **No external services required** — SQLite (or Postgres for teams) + an in-process queue/scheduler. Everything
+- **One database, nothing else** — PostgreSQL plus an in-process queue and scheduler. Everything
   (worker pool, cron, MCP config, approvals) runs in one process.
 
 ---
 
 ## Quickstart
 
-The simplest way to run the whole stack:
+1. Create the database and point the app at it:
+
+```bash
+createdb claude_orchestrator
+# backend/.env
+CO_DATABASE_URL=postgresql+asyncpg://user:password@localhost/claude_orchestrator
+```
+
+2. Start the whole stack:
 
 ```bash
 ./start.sh          # sets up deps on first run, then backend :8200 + frontend :5200
 ```
+
+The tables are created on the first start. **Just trying it alone?** Skip step 1: with no
+`CO_DATABASE_URL` the app keeps everything in a local SQLite file
+(`backend/claude_orchestrator.db`). Move to PostgreSQL before others use it
+(see [Deploying for a team](#deploying-for-a-team)).
 
 `start.sh` binds the backend to **127.0.0.1** by default (`CO_BIND_HOST` to change) and frees the ports first (so stale processes can't pile up) and stops both
 on Ctrl+C. Then open **http://localhost:5200**. Override ports with
@@ -143,7 +156,7 @@ on Ctrl+C. Then open **http://localhost:5200**. Override ports with
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env                                  # optional; defaults work
+cp .env.example .env                                  # then set CO_DATABASE_URL
 uvicorn app.main:app --host 127.0.0.1 --port 8200 --proxy-headers   # single process: no --workers
 
 # Frontend (new terminal)
@@ -154,7 +167,7 @@ VITE_PROXY_TARGET=http://localhost:8200 VITE_PORT=5200 npm run dev
 </details>
 
 **Prerequisites:** the `claude` CLI on your `PATH` (the worker shells out to it),
-Python 3.10+, and Node 18+. Interactive API docs at http://localhost:8200/docs;
+PostgreSQL, Python 3.10+, and Node 18+. Interactive API docs at http://localhost:8200/docs;
 the dashboard header shows a live **Claude readiness** tag (`GET /system/claude`).
 
 ---
@@ -172,16 +185,9 @@ the first visit shows a **setup screen** to create the first admin. Further user
 added from the admin Users page. Rows that predate multi-user are assigned to the
 first admin.
 
-**PostgreSQL.** SQLite is fine for one person; for a team use Postgres:
-
-```bash
-createdb claude_orchestrator
-# backend/.env
-CO_DATABASE_URL=postgresql+asyncpg://user:password@localhost/claude_orchestrator
-```
-
-The schema is created/upgraded automatically on start (Alembic). To bring existing
-SQLite data across (stop the app first; run from `backend/`):
+**PostgreSQL.** Use PostgreSQL, set up as in the [Quickstart](#quickstart). The schema is
+created and upgraded automatically on start (Alembic). If you started on the SQLite trial file,
+bring its data across (stop the app first; run from `backend/`):
 
 ```bash
 python scripts/migrate_sqlite_to_postgres.py \
@@ -209,7 +215,7 @@ any other origin must be added, or live task streams are rejected.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `CO_DATABASE_URL` | `sqlite+aiosqlite:///./claude_orchestrator.db` | Task/event store (SQLite, or `postgresql+asyncpg://…`) |
+| `CO_DATABASE_URL` | `sqlite+aiosqlite:///./claude_orchestrator.db` | The database. Set it to PostgreSQL (`postgresql+asyncpg://user:password@host/claude_orchestrator`); the SQLite default is only for trying the app alone and for the tests |
 | `CO_ADMIN_EMAIL` / `CO_ADMIN_PASSWORD` | *(unset)* | Bootstrap first admin (else use the setup screen) |
 | `CO_BIND_HOST` | `127.0.0.1` | Interface `start.sh` binds the backend to (shell or `backend/.env`). Also co-guard's **approval address**: use a literal IP (a hostname is resolved once and must have exactly one address; `0.0.0.0` means loopback). Logged at startup |
 | `CO_BACKEND_PORT` | `8200` | Backend port (`start.sh` reads it from the shell or `backend/.env` and passes it on); the approval address's port |
