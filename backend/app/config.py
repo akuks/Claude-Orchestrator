@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     # The UI's public base URL (e.g. https://orchestrator.example.com), for
     # links in notifications. "" = notifications name the page instead.
     public_url: str = ""
+    # Slack incoming webhook for things that wait for a person outside a schedule (phase 9a: a project build that
+    # starts waiting). "" = off. Only plain sentences and a link go out, never planner or agent output.
+    notify_webhook: str = ""
     # "Ask about this run" (phase 3c): one cheap, tool-less call over the run's record.
     ask_enabled: bool = True
     ask_model: str = "haiku"

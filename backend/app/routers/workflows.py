@@ -169,10 +169,17 @@ async def import_workflow(payload: ImportBody, request: Request):
 @router.get("/{workflow_id}/export")
 async def export_workflow(workflow_id: str):
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-    if wf is None:
-        raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
     return Response(wft.export_markdown(wf), media_type="text/markdown; charset=utf-8")
+
+
+async def _get_saved(s, workflow_id: str) -> Workflow:
+    """A saved workflow; a project build's own hidden row (phase 9a) is not one (404), so it is never listed,
+    exported, changed, deleted or run from here."""
+    wf = await s.get(Workflow, workflow_id)
+    if wf is None or wf.build_id is not None:
+        raise HTTPException(404, "Workflow not found")
+    return wf
 
 
 async def _validate_agents(s, stages: list) -> None:
@@ -256,7 +263,9 @@ async def create_workflow(payload: WorkflowCreate, request: Request):
 @router.get("", response_model=list[WorkflowOut])
 async def list_workflows():
     async with SessionLocal() as s:
-        rows = (await s.execute(select(Workflow).order_by(Workflow.created_at.desc()))).scalars().all()
+        rows = (await s.execute(
+            select(Workflow).where(Workflow.build_id.is_(None)).order_by(Workflow.created_at.desc())
+        )).scalars().all()
     return [WorkflowOut.model_validate(w) for w in rows]
 
 
@@ -265,9 +274,7 @@ async def update_workflow(workflow_id: str, payload: WorkflowUpdate, request: Re
     ensure_admin(request.state.principal)
     data = payload.model_dump(exclude_unset=True)
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
         mp = data.pop("max_parallel", None) if "max_parallel" in data else None
         if "stages" in data:
             if "max_parallel" not in payload.model_fields_set:
@@ -292,9 +299,7 @@ async def update_workflow(workflow_id: str, payload: WorkflowUpdate, request: Re
 async def delete_workflow(workflow_id: str, request: Request):
     ensure_admin(request.state.principal)
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
         await s.delete(wf)
         await s.commit()
 
@@ -302,9 +307,7 @@ async def delete_workflow(workflow_id: str, request: Request):
 @router.post("/{workflow_id}/run", response_model=WorkflowRunSummaryOut, status_code=201)
 async def run_workflow(workflow_id: str, payload: WorkflowRunCreate, request: Request):
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
         # Contributor on every project the stages touch (no project = anyone).
         project_ids = await workflow_projects(s, wf)
         for pid in project_ids:
@@ -447,9 +450,16 @@ async def live_runs(request: Request):
                 if (att or 0) != want:
                     continue
                 by_run.setdefault(run_id, {}).setdefault(idx, []).append(st)
+        # Runs of a project build that answers its own approval steps (Stop for me: ends / milestone) are not
+        # "Waiting for you" at those steps (spec ruling 4); the build approves them on its next tick.
+        from ..builds.driver import answered_workflows
+
+        answered = await answered_workflows(s, [r.workflow_id for r in runs])
         for run in runs:
             by_stage = by_run.get(run.id, {})
             stages = []
+            by_build = run.workflow_id in answered
+            build_step = False
             for i, st in enumerate(run.stages or []):
                 sts = by_stage.get(i, [])
                 status = ((run.stage_state or {}).get(str(i)) or {}).get("status")
@@ -457,6 +467,8 @@ async def live_runs(request: Request):
                 cur = i if _in_flight(status) else run.current_stage
                 if spec.stage_kind(st) != "agent":
                     state = _gate_stage_state(status, i, cur)
+                    if by_build and status == "waiting_approval" and spec.stage_kind(st) == "approval":
+                        state, build_step = "current", True
                 else:
                     state = _stage_state(sts, i, cur)
                 stages.append(
@@ -466,10 +478,13 @@ async def live_runs(request: Request):
                         task_count=len(sts),
                     )
                 )
+            status_out = run.status
+            if build_step and run.status == "paused" and not any(x.state == "waiting_approval" for x in stages):
+                status_out = "running"  # only paused at a step its build answers
             items.append(
                 LiveItemOut(
                     kind="run", id=run.id, title=run.name, project_ids=list(run.project_ids or []),
-                    status=run.status, created_at=run.created_at, stages=stages,
+                    status=status_out, created_at=run.created_at, stages=stages,
                 )
             )
         # Threads: running/queued root tasks of a coordinator agent (not stage tasks).
@@ -813,6 +828,16 @@ async def allow_gate(run_id: str, i: int, request: Request):
     return await _run_after(run_id)
 
 
+BUILD_RUN_WORDS = "This run belongs to a project build. Use Try again on the build page."
+
+
+async def _refuse_build_run(s, run) -> None:
+    """409 for a run of a project build's hidden workflow: the build starts its milestone runs again itself (Try
+    again on the build page), so a person never revives one behind the build's back."""
+    if (await s.execute(select(Workflow.build_id).where(Workflow.id == run.workflow_id))).scalar():
+        raise HTTPException(409, BUILD_RUN_WORDS)
+
+
 async def _stage_action(request: Request, run_id: str, i: int, call) -> WorkflowRunSummaryOut:
     """A manage-role action on step i of a run: 404 for an unknown run or step, 403 without
     the role, 409 with the runner's plain reason when the step is in the wrong state."""
@@ -844,6 +869,9 @@ async def withdraw_ahead(run_id: str, i: int, request: Request):
 async def rerun_from(run_id: str, i: int, request: Request):
     """Run a completed or failed run again from step i."""
     runner = request.app.state.workflow_runner
+    async with SessionLocal() as s:
+        run = await _require_run(s, request.state.principal, run_id, manage=True)
+        await _refuse_build_run(s, run)
     return await _stage_action(request, run_id, i, lambda u: runner.rerun_from(run_id, i, u))
 
 
@@ -917,6 +945,7 @@ async def retry_run(run_id: str, request: Request):
         run = await _require_run(s, request.state.principal, run_id, manage=True)
         if run.status != "failed":
             raise HTTPException(400, "Only a failed run can be retried")
+        await _refuse_build_run(s, run)
     await request.app.state.workflow_runner.retry_run(run_id)
     async with SessionLocal() as s:
         return WorkflowRunSummaryOut.model_validate(await s.get(WorkflowRun, run_id))

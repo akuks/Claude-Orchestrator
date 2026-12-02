@@ -820,7 +820,55 @@ class Workflow(Base):
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     stages: Mapped[list] = mapped_column(JSON, default=list)
     budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Set on a project build's own hidden row (phase 9a): left out of the Workflows list and export.
+    build_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ProjectBuild(Base):
+    """A project build (phase 9a): an idea, a plan of milestones, one workflow run per milestone on one project,
+    then a final review. State transitions live in app/builds/service.py (actions) and the driver (each tick).
+
+    milestones (JSON list): {key, title, goal, done_when, status (pending|running|done|failed|skipped), run_id,
+    summary, started_at, finished_at, spent_usd, tries (earlier run ids)}. `version` is bumped by every write
+    (SQLAlchemy version counter), so a stale write by a person or the driver fails instead of losing an edit."""
+
+    __tablename__ = "project_builds"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)  # the acting user (Take over moves it)
+    title: Mapped[str] = mapped_column(String(120))
+    goal: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="planning", server_default="planning", index=True)
+    stop_mode: Mapped[str] = mapped_column(String(16), default="milestone", server_default="milestone")
+    template: Mapped[str] = mapped_column(String(16), default="planned", server_default="planned")
+    test_command: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    # The project folder was empty at Start: milestone 1 sets it up and runs without the test step.
+    started_empty: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    spent_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    plan_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    plan_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    milestones: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    current: Mapped[int] = mapped_column(Integer, default=-1, server_default="-1")
+    final_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Every planning and final review task id the build ever started (spec ruling 10), so their spend is counted
+    # after Plan again or Add milestones replaced them.
+    past_task_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # While status is "waiting": the plain sentence, what it waits for (app.builds.W_*), and the status to go
+    # back to when the person answers.
+    waiting_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    waiting_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    resume_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    log: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __mapper_args__ = {"version_id_col": version}
 
 
 class WorkflowRun(Base):

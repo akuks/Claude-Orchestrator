@@ -238,6 +238,17 @@ export const api = {
   runAgent: (id, payload) => req('POST', `/agents/${id}/run`, payload),
   bulkRunAgent: (id, payload) => req('POST', `/agents/${id}/bulk`, payload),
 
+  // ---- Project builds (an idea built milestone by milestone) ----
+  listBuilds: (projectId) => req('GET', `/projects/${projectId}/builds`),
+  startBuild: (projectId, payload) => req('POST', `/projects/${projectId}/builds`, payload),
+  waitingBuilds: () => req('GET', '/builds/waiting'),
+  getBuild: (id) => req('GET', `/builds/${id}`),
+  patchBuild: (id, payload) => req('PATCH', `/builds/${id}`, payload),
+  // action: approve-plan | replan | pause | resume | cancel | continue | accept | add-milestones | take-over
+  buildAction: (id, action, body) => req('POST', `/builds/${id}/${action}`, body),
+  // action: retry | skip
+  buildMilestoneAction: (id, key, action, body) => req('POST', `/builds/${id}/milestones/${key}/${action}`, body),
+
   // ---- Workflows (saved stage pipelines) ----
   listWorkflows: () => req('GET', '/workflows'),
   workflowPresets: () => req('GET', '/workflows/presets'),

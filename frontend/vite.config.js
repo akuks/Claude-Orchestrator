@@ -17,6 +17,7 @@ export default defineConfig({
       '/schedules': { target, changeOrigin: true },
       '/templates': { target, changeOrigin: true },
       '/agents': { target, changeOrigin: true },
+      '/builds': { target, changeOrigin: true },
       '/workflows': { target, changeOrigin: true },
       '/skills': { target, changeOrigin: true },
       '/context-docs': { target, changeOrigin: true },

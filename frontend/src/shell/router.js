@@ -8,6 +8,7 @@ export const PAGES = [
   'tasks',
   'runs',
   'projects',
+  'builds',
   'automation',
   'approvals',
   'mcp',
@@ -21,8 +22,9 @@ export const PAGES = [
 
 // Pages addressed by id. `runs` only exists with one.
 // approvals/<id>: an action approval card.
-const ID_PAGES = new Set(['tasks', 'runs', 'approvals'])
-const ID_REQUIRED = new Set(['runs'])
+// builds/<id>: a project build.
+const ID_PAGES = new Set(['tasks', 'runs', 'approvals', 'builds'])
+const ID_REQUIRED = new Set(['runs', 'builds'])
 
 export const DEFAULT_ROUTE = Object.freeze({ page: 'home' })
 

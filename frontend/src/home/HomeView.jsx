@@ -20,6 +20,7 @@ const KIND_TAG = {
   action: { color: 'volcano', text: 'action' },
   failed: { color: 'error', text: 'failed' },
   schedule: { color: 'gold', text: 'paused' },
+  build: { color: 'blue', text: 'build' },
 }
 const RECENT_TAG = {
   completed: { color: 'success', text: 'done' },
@@ -97,6 +98,7 @@ export default function HomeView({ user, navigate, onOpenCredentials, onApproval
     if (item.kind === 'credential') onOpenCredentials?.()
     else if (item.kind === 'schedule') navigate({ page: 'automation' })
     else if (item.kind === 'action') navigate({ page: 'approvals', id: item.id })
+    else if (item.kind === 'build') navigate({ page: 'builds', id: item.id })
     else navigate({ page: 'tasks', id: item.id })
   }
   const openComet = (c) => navigate(c.kind === 'run' ? { page: 'runs', id: c.id } : { page: 'tasks', id: c.id })

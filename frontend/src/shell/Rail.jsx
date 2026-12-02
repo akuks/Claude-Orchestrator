@@ -32,7 +32,7 @@ const ICONS = {
 }
 
 // Pages without their own rail item light up their parent.
-const RAIL_PARENT = { runs: 'automation' }
+const RAIL_PARENT = { runs: 'automation', builds: 'projects' }
 
 // Slim left icon rail. Items are real links (#/page) so middle-click and
 // "copy link" work; the hash router picks the change up. Badges: pending

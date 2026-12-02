@@ -39,6 +39,7 @@ import UsersView from './components/UsersView'
 import TeamsView from './components/TeamsView'
 import HomeView from './home/HomeView'
 import RunView from './runs/RunView'
+import BuildPage from './components/builds/BuildPage'
 import LoginPage from './auth/LoginPage'
 import SetupPage from './auth/SetupPage'
 import ChangePasswordModal from './auth/ChangePasswordModal'
@@ -464,6 +465,7 @@ function AppInner({ user, onLogout }) {
               onOpenCredentials={() => setCredsOpen(true)}
             />
           )}
+          {page === 'builds' && <BuildPage key={route.id} id={route.id} user={user} projects={projects} />}
           {page === 'mcp' && <McpRegistry isAdmin={isAdmin} />}
           {page === 'users' && isAdmin && <UsersView currentUser={user} onFallbackChanged={loadClaudeInfo} />}
           {page === 'teams' && isAdmin && <TeamsView />}

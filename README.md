@@ -32,7 +32,8 @@ plugin (MIT); see
 - **Workflows:** [Command gates](#command-gates) ·
   [Workflow run control](#workflow-run-control) ·
   [Steps side by side](#steps-side-by-side) · [Workflow templates](#workflow-templates) ·
-  [Typed outputs, retry and budget](#typed-outputs-retry-and-budget)
+  [Typed outputs, retry and budget](#typed-outputs-retry-and-budget) ·
+  [Project builds](#project-builds)
 - **Projects and code:** [Launch list](#launch-list) · [Code map](#code-map) ·
   [Activity tab](#activity-tab) · [Database tab](#database-tab) ·
   [Recommended tools](#recommended-tools-for-projects-with-a-user-interface) ·
@@ -77,6 +78,7 @@ plugin (MIT); see
 | | Approve ahead, one check at a time per project, run again from a step, time and spend per step | [Workflow run control](#workflow-run-control) |
 | | Steps that run side by side (up to 4 at once) | [Steps side by side](#steps-side-by-side) |
 | | Named outputs between steps, "Try once more if it fails", a spending limit per run | [Typed outputs, retry and budget](#typed-outputs-retry-and-budget) |
+| | **Build a whole project** from an idea: a plan of milestones you approve, one workflow run per milestone, a final review, with a "Stop for me" setting | [Project builds](#project-builds) |
 | | Cron schedules (presets + raw), next-run preview, pause / resume, run now, run history, reusable templates + 6 automation presets, Slack notifications | [Agents](#agents) |
 | **Projects & code** | A launch list per project, a scope nudge on new tasks, critical-path warnings | [Launch list](#launch-list) |
 | | A code map (an outside indexing tool) with freshness, decisions and old-code notes on each answer | [Code map](#code-map) |
@@ -219,6 +221,7 @@ any other origin must be added, or live task streams are rejected.
 | `CO_ADMIN_EMAIL` / `CO_ADMIN_PASSWORD` | *(unset)* | Bootstrap first admin (else use the setup screen) |
 | `CO_BIND_HOST` | `127.0.0.1` | Interface `start.sh` binds the backend to (shell or `backend/.env`). Also co-guard's **approval address**: use a literal IP (a hostname is resolved once and must have exactly one address; `0.0.0.0` means loopback). Logged at startup |
 | `CO_BACKEND_PORT` | `8200` | Backend port (`start.sh` reads it from the shell or `backend/.env` and passes it on); the approval address's port |
+| `CO_NOTIFY_WEBHOOK` | *(unset)* | A Slack-style incoming webhook. When set, a project build that starts waiting for a person posts one short message (its title, the plain reason and a link) there. Off when unset |
 | `CO_PUBLIC_URL` | *(unset)* | The UI's public base URL, for links in notifications and the editor setup address |
 | `CO_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Reverse-proxy IP(s) trusted for `X-Forwarded-For` (read by `start.sh` from the shell or `backend/.env`; not by the app) |
 | `CO_CORS_ORIGINS` | localhost dev origins (`start.sh` sets it from `CO_FRONTEND_PORT` if unset) | JSON list; CORS **and** WebSocket Origin allowlist |
@@ -259,6 +262,14 @@ run on start (`alembic upgrade head`; SQLite and Postgres), in order, so a serve
 skipped several releases runs each of them in turn. **Take your usual database backup
 first** whenever an entry names a migration. The server must stay a single process (no
 `--workers`, no replicas). Each entry links to its feature section for the details.
+
+### Migration 0027: project builds
+
+- **Migration `0027`** adds the table for project builds and a hidden marker on workflows (`workflows.build_id`).
+  Take a backup first. It changes no existing rows.
+- **Nothing starts by itself.** A build only runs after a person starts one and approves its plan. The workflows a
+  build makes for itself never show in the Workflows list, in export or in the picker.
+- The build adds one cheap check to the workflow runner's loop each tick. See [Project builds](#project-builds).
 
 ### Migration 0026: editor connections
 
@@ -1782,6 +1793,75 @@ cost of every task of the run, every attempt, fix tasks included.
 
 ---
 
+## Project builds
+
+Build a whole project from an idea. Open a project's **Builds** tab (or **Build a project** on the Workflows page),
+say in plain words what you want, and the build does the rest in steps you can see:
+
+1. **Plan.** A planner turns the idea into 1 to 20 milestones, each with a goal and a "done when", and proposes one
+   command that runs the tests. You check the plan, change it (edit, reorder, add, remove) and approve it.
+2. **Milestones.** Each milestone is one ordinary workflow run on the project, one after another, so everything
+   about runs applies: checks, approvals, spend and the run page. Each box in the build's flow shows if it is
+   waiting, running, done or needs you, what it spent and how long it took. Click it to open its run.
+3. **Final review.** A read-only reviewer reads the finished project and lists what is missing. You **accept** it, or
+   **add milestones** (prefilled from the review) and the build carries on.
+
+The build page draws this as one vertical connected flow (Plan, the milestones, Final review). Ids, the planner's raw
+text and the log are under **Details**. A banner at the top says plainly when the build waits for you and what to do,
+with the buttons for that reason:
+
+| It waits because | You can |
+|---|---|
+| The plan is ready | **Approve plan**, or **Plan again** |
+| The plan could not be read | **Plan again**, or **Write the milestones myself** |
+| A milestone is done (Stop for me: after every milestone) | **Continue** |
+| A milestone did not finish | **Try again**, **Edit and try again**, **Skip it**, or **Stop the build** |
+| The spending limit is reached | **Raise the limit** then **Continue**, or stop |
+| The person who started it can no longer work on the project | **Take over** (any contributor) |
+| The final review is done | **Accept**, or **Add milestones** |
+
+People who are not contributors on the project see the build and the banner but no action buttons. The person who
+started the build, or a maintainer, can stop it.
+
+### Choices at the start
+
+- **What kind of change:** **Planned change** (default), **Software change** or **UI change**: the built-in
+  workflows of the same names. Saved custom workflows are not offered yet.
+- **Stop for me:** *Only at the plan and the end*, *After every milestone* (default), or *At every approval step*.
+- **Spending limit** (optional). The build waits when it is reached; each milestone's run limit is fixed when it
+  starts, to the lesser of the workflow's limit and what is left.
+- **Tests.** The plan proposes a test command and you can edit it. With none, no tests are run (the page says so).
+  When the project folder was empty at the start, the first milestone runs without the test step, because it sets
+  the project up.
+
+### Notifications
+
+Set `CO_NOTIFY_WEBHOOK` (a Slack-style incoming webhook; see [Configuration](#configuration-backendenv-prefix-co_)) and
+a build that starts waiting for a person (a plan to check, a milestone to look at, a wait for the limit, a final
+review) posts one short message: its title, the plain reason and a link (`CO_PUBLIC_URL` gives the full address). It is
+sent once per change, never planner text or agent output. Unset, nothing is sent.
+
+### What it never does (safety)
+
+- The build **never answers guard asks, critical-task approvals or "Allow and run"**. Those wait for a person, and
+  the build page lists them under **A step needs you** with a link. In the Stop for me modes *Only at the plan and
+  the end* and *After every milestone*, the build only answers the **approval steps** of its own runs.
+- **Pushing and merging are switched off** for every task a build starts. A person publishes the work.
+- The build acts as the person who started it. If that person is disabled or loses their role on the project, the
+  build waits until another contributor takes over.
+- It runs under the project's own agents (Planner, Builder, Reviewer), made on first use and listed under Details.
+  The build's own workflow is hidden from the Workflows list and from export.
+
+### Not covered
+
+- **Saved custom workflows** as the build's recipe (built-in templates only for now).
+- **Running milestones side by side.** One at a time, in order.
+- **Publishing.** Nothing is pushed, merged or deployed; do that yourself when you are happy.
+- **Per-person notifications.** A waiting build shows on Home under "Needs you" (one list of the builds you can see
+  that wait for a person). The only message sent is the one to `CO_NOTIFY_WEBHOOK`, and nothing goes to individuals.
+
+---
+
 ## Launch list
 
 Each project can keep a short list of what must ship
@@ -2702,6 +2782,13 @@ are, treat what they show as unconfirmed. Tick them off on your first live runs.
     (list projects, list decisions, decisions for a path, get a decision). Check that Cursor accepts a decision number
     given as a number or as "D-003", and that neither editor sends an `Origin` header (the server refuses one).
     ([Team decisions in your editor](#team-decisions-in-your-editor))
+19. **Project builds:** build a small real project end to end (for example a one-page site with a test command)
+    with the real `claude`: check that the plan arrives and can be edited and approved, that each milestone runs as
+    its own workflow run you can open, that "Stop for me" stops where it says, that a step needing a person
+    (a guard ask, a critical-task approval or an "Allow and run") is left to you, that nothing is pushed or merged,
+    and that the final review lists real gaps you can turn into new milestones. Also stop and restart the server in
+    the middle of a milestone and check that the build carries on without starting that milestone twice.
+    ([Project builds](#project-builds))
 
 ---
 

@@ -1,0 +1,153 @@
+"""What a build needs before it runs (spec ruling 1): the project's own agents for each role, and the build's one
+hidden workflow row (the template's stages, agents by id, every gate on the build's project)."""
+
+import copy
+
+from sqlalchemy import select
+
+from .. import flowgraph
+from ..gates import spec
+from ..models import Agent, Workflow
+from ..workflow_templates import COMMIT_NOTE
+from ..workflow_templates import TEMPLATES as WF_TEMPLATES
+from . import DEFAULT_TEMPLATE
+
+# Spec ruling 9: the template's commit note ("Do not merge or push") trips the keyword risk check, so every Build step
+# would wait for a person. A build's steps say this instead; publishing is denied by tool (NO_PUBLISH), not prompt.
+BUILD_COMMIT_NOTE = "Commit on the current branch. A person publishes the work later."
+# Added to --disallowedTools of every task a build starts (planning, milestone run steps, final review).
+NO_PUBLISH = ("Bash(git push:*)", "Bash(git merge:*)", "Bash(gh pr merge:*)")
+
+# Roles every build uses besides its template's: the planning task and the final review.
+BUILD_ROLES = ("Planner", "Reviewer")
+
+
+def _template(key: str) -> dict:
+    return WF_TEMPLATES.get(key) or WF_TEMPLATES[DEFAULT_TEMPLATE]
+
+
+def template_roles(template_key: str) -> list[str]:
+    """The agent names the template's stages use, plus the planning and final-review roles, in a stable order."""
+    seen: list[str] = []
+    for st in _template(template_key)["stages"]:
+        for item in st.get("items") or []:
+            if item["agent"] not in seen:
+                seen.append(item["agent"])
+    for r in BUILD_ROLES:
+        if r not in seen:
+            seen.append(r)
+    return seen
+
+
+def _preset(name: str) -> dict:
+    from ..routers.agents import PRESETS  # the presets live with the agents router
+
+    for p in PRESETS:
+        if p.get("name") == name:
+            return p
+    raise ValueError(f"No agent preset named {name}")
+
+
+async def ensure_agents(s, project_id: str, template_key: str, user) -> dict[str, "Agent"]:
+    """{role: agent} for every role the build uses: the project's own agent with that name (oldest first), or a
+    new one made from the preset with that project, requires_approval false. Flushed, not committed."""
+    roles = template_roles(template_key)
+    rows = (await s.execute(
+        select(Agent).where(Agent.project_id == project_id, Agent.name.in_(roles)).order_by(Agent.created_at)
+    )).scalars().all()
+    out: dict[str, Agent] = {}
+    for a in rows:
+        out.setdefault(a.name, a)
+    for role in roles:
+        if role in out:
+            continue
+        p = _preset(role)
+        agent = Agent(
+            name=role,
+            description=p.get("description"),
+            system_prompt=p.get("system_prompt", ""),
+            default_prompt=p.get("default_prompt"),
+            project_id=project_id,
+            model=p.get("model") or "",
+            tier=p.get("tier"),
+            max_turns=p.get("max_turns", 25),
+            max_budget_usd=p.get("max_budget_usd"),
+            priority=p.get("priority", "normal"),
+            tags=list(p.get("tags") or []) + ["build"],
+            requires_approval=False,
+            allow_remote=False,
+            read_only=bool(p.get("read_only", False)),
+            created_by=getattr(user, "id", None),
+        )
+        s.add(agent)
+        out[role] = agent
+    await s.flush()
+    return out
+
+
+def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str, test_command: str,
+                 include_tests: bool) -> list[dict]:
+    """The template's stages with agents by id and every gate on the project. The Test step runs `test_command`;
+    without tests (include_tests false, or no test command) only the Test step is left out — other checks (the UI
+    template's Screens) stay (spec ruling 2)."""
+    tests = include_tests and bool((test_command or "").strip())
+    out = []
+    for st in copy.deepcopy(_template(template_key)["stages"]):
+        if spec.stage_kind(st) == "gate":
+            if st.get("name") == "Test":
+                if not tests:
+                    continue
+                st["run"] = [test_command]
+            st["project"] = project_id
+        for item in st.get("items") or []:
+            item["agent"] = agents[item["agent"]].id
+            if isinstance(item.get("prompt"), str):
+                item["prompt"] = item["prompt"].replace(COMMIT_NOTE, BUILD_COMMIT_NOTE)
+        out.append(st)
+    return out
+
+
+async def make_build_workflow(s, build, include_tests: bool = True) -> Workflow:
+    """The build's one hidden workflow row (Workflow.build_id = build.id), made or brought up to date with the
+    build's template, agents and test command. Runs snapshot the stages when they start, so updating the row
+    never changes a run in flight. Flushed, not committed; ValueError when the stages do not validate."""
+    from ..models import User
+
+    who = await s.get(User, build.created_by) if build.created_by else None
+    agents = await ensure_agents(s, build.project_id, build.template, who)
+    stages = build_stages(build.template, agents, build.project_id, build.test_command, include_tests)
+    stages = await spec.validate_stages(s, stages)
+    problems = flowgraph.validate(stages, None)
+    if problems:
+        raise ValueError("; ".join(problems))
+    tpl = _template(build.template)
+    wf = (await s.execute(
+        select(Workflow).where(Workflow.build_id == build.id).order_by(Workflow.created_at)
+    )).scalars().first()
+    if wf is None:
+        wf = Workflow(build_id=build.id, created_by=build.created_by)
+        s.add(wf)
+    wf.name = f"{tpl['name']} (build: {build.title})"[:200]
+    wf.description = f"Milestone runs of the project build \"{build.title}\""[:500]
+    wf.stages = stages
+    wf.budget_usd = None
+    await s.flush()
+    return wf
+
+
+async def is_build_task(s, task) -> bool:
+    """A task a project build started: its planning or final review task (tagged "build" and on the build's
+    project), or a step of a run of a build's hidden workflow. The worker denies such tasks git push and merge
+    (spec ruling 9)."""
+    from ..models import ProjectBuild, WorkflowRun
+
+    if task.workflow_run_id:
+        wf_id = (await s.execute(select(WorkflowRun.workflow_id).where(WorkflowRun.id == task.workflow_run_id))
+                 ).scalar()
+        if wf_id and (await s.execute(select(Workflow.build_id).where(Workflow.id == wf_id))).scalar():
+            return True
+    if "build" in (task.tags or []) and task.project_id:
+        hit = (await s.execute(select(ProjectBuild.id).where(
+            (ProjectBuild.plan_task_id == task.id) | (ProjectBuild.final_task_id == task.id)).limit(1))).scalar()
+        return hit is not None
+    return False

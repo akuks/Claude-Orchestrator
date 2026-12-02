@@ -41,6 +41,12 @@ describe('parseHash', () => {
     expect(parseHash('#/tasks/%E0%A4%A')).toEqual({ page: 'tasks' })
   })
 
+  it('reads a build page and needs its id', () => {
+    expect(parseHash('#/builds/b1')).toEqual({ page: 'builds', id: 'b1' })
+    expect(parseHash('#/builds')).toEqual({ page: 'home' })
+    expect(toHash({ page: 'builds', id: 'b1' })).toBe('#/builds/b1')
+  })
+
   it('ignores ids on pages that take none', () => {
     expect(parseHash('#/projects/7')).toEqual({ page: 'projects' })
   })
@@ -51,7 +57,7 @@ describe('parseHash', () => {
 
   it('knows every page in the route list', () => {
     expect(PAGES).toEqual([
-      'home', 'tasks', 'runs', 'projects', 'automation', 'approvals', 'mcp', 'usage', 'security', 'users', 'teams', 'guard', 'health',
+      'home', 'tasks', 'runs', 'projects', 'builds', 'automation', 'approvals', 'mcp', 'usage', 'security', 'users', 'teams', 'guard', 'health',
     ])
   })
 })

@@ -110,3 +110,24 @@ async def notify_question(question_id: str) -> None:
 def post_in_background(webhook: str, text: str) -> None:
     """Fire and forget (a thread: never delays or breaks the caller)."""
     threading.Thread(target=_post_webhook, args=(webhook, text), daemon=True).start()
+
+
+def build_waiting_text(build_id: str, title: str, reason: str) -> str:
+    """'Build "<title>" needs you: <reason>' and a link to the build page (or the page's name without
+    CO_PUBLIC_URL). Only the first line of each, cut to 200 characters."""
+    def line(x: str) -> str:
+        x = (x or "").split("\n", 1)[0].strip()
+        return x if len(x) <= 200 else x[:199] + "…"
+
+    base = (settings.public_url or "").rstrip("/")
+    link = f"{base}/#/builds/{build_id}" if base else f"Build page: #/builds/{build_id}"
+    return f'Build "{line(title)}" needs you: {line(reason)}\n{link}'
+
+
+def notify_build_waiting(build_id: str, title: str, reason: str) -> None:
+    """Event: a project build started waiting for a person (waiting, plan ready, final review ready). Sent once per
+    change of state (the driver calls it after the commit that made the change) to CO_NOTIFY_WEBHOOK, if set.
+    Fire and forget."""
+    if not settings.notify_webhook:
+        return
+    post_in_background(settings.notify_webhook, build_waiting_text(build_id, title, reason))
