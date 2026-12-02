@@ -12,9 +12,10 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from ..access import require_project_role
 from ..builds import DEFAULT_STOP_MODE, DEFAULT_TEMPLATE
+from ..builds import driver
 from ..builds import service as svc
 from ..database import SessionLocal
-from ..models import Project, ProjectBuild, User
+from ..models import Project, ProjectBuild, Task, User
 
 router = APIRouter(tags=["builds"])
 
@@ -75,7 +76,18 @@ async def _out(s, p, build: ProjectBuild, role: str | None = None, full: bool = 
     if full:
         out["agents"] = await svc.build_agents(s, build)
         out["workflow_id"] = await svc.hidden_workflow_id(s, build)
+        out["needs_you"] = await driver.needs_you(s, build)
+        out["final_review"] = await _final_review(s, build)
     return out
+
+
+async def _final_review(s, build: ProjectBuild) -> dict | None:
+    """The final review task's answer and the milestones it says are missing (to prefill Add milestones)."""
+    task = await s.get(Task, build.final_task_id) if build.final_task_id else None
+    if task is None:
+        return None
+    return {"task_id": task.id, "status": task.status, "text": task.result_text,
+            "missing": driver.review_suggestions(task.result_text) if task.status == "completed" else []}
 
 
 async def _load(s, p, build_id: str) -> tuple[ProjectBuild, str]:

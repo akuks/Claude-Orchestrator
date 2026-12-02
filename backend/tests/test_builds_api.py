@@ -52,6 +52,28 @@ def _full(ms):
             for i, m in enumerate(ms)]
 
 
+@pytest.fixture(autouse=True)
+def _no_driver(client, monkeypatch):
+    """The app's runner must not drive these builds while a test sets their state by hand (Task 2's driver is
+    tested in test_builds_driver.py); every build left open is cancelled so no later tick picks it up."""
+    from app.builds import driver
+
+    async def _off(runner):
+        return None
+
+    monkeypatch.setattr(driver, "tick_builds", _off)
+    yield
+
+    async def end():
+        async with SessionLocal() as s:
+            for b in (await s.execute(select(ProjectBuild).where(
+                    ProjectBuild.status.notin_(["completed", "failed", "cancelled"])))).scalars().all():
+                b.status = "cancelled"
+            await s.commit()
+
+    _run(end())
+
+
 @pytest.fixture()
 def world(client):
     pid = client.post("/projects", json={"name": f"bld-{_uid()}"}).json()["id"]

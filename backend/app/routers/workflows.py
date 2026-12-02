@@ -450,9 +450,16 @@ async def live_runs(request: Request):
                 if (att or 0) != want:
                     continue
                 by_run.setdefault(run_id, {}).setdefault(idx, []).append(st)
+        # Runs of a project build that answers its own approval steps (Stop for me: ends / milestone) are not
+        # "Waiting for you" at those steps (spec ruling 4); the build approves them on its next tick.
+        from ..builds.driver import answered_workflows
+
+        answered = await answered_workflows(s, [r.workflow_id for r in runs])
         for run in runs:
             by_stage = by_run.get(run.id, {})
             stages = []
+            by_build = run.workflow_id in answered
+            build_step = False
             for i, st in enumerate(run.stages or []):
                 sts = by_stage.get(i, [])
                 status = ((run.stage_state or {}).get(str(i)) or {}).get("status")
@@ -460,6 +467,8 @@ async def live_runs(request: Request):
                 cur = i if _in_flight(status) else run.current_stage
                 if spec.stage_kind(st) != "agent":
                     state = _gate_stage_state(status, i, cur)
+                    if by_build and status == "waiting_approval" and spec.stage_kind(st) == "approval":
+                        state, build_step = "current", True
                 else:
                     state = _stage_state(sts, i, cur)
                 stages.append(
@@ -469,10 +478,13 @@ async def live_runs(request: Request):
                         task_count=len(sts),
                     )
                 )
+            status_out = run.status
+            if build_step and run.status == "paused" and not any(x.state == "waiting_approval" for x in stages):
+                status_out = "running"  # only paused at a step its build answers
             items.append(
                 LiveItemOut(
                     kind="run", id=run.id, title=run.name, project_ids=list(run.project_ids or []),
-                    status=run.status, created_at=run.created_at, stages=stages,
+                    status=status_out, created_at=run.created_at, stages=stages,
                 )
             )
         # Threads: running/queued root tasks of a coordinator agent (not stage tasks).

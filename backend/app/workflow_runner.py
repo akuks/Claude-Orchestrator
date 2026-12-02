@@ -1325,8 +1325,18 @@ class WorkflowRunner:
                 await self._advance(rid)
             except Exception:  # one bad run must not starve the others
                 log.exception("workflow runner: advancing run %s failed", rid)
+        # Project builds (phase 9a): after the runs, so an approval step a run just reached is answered in the
+        # same tick. Their locks (`build:<id>`) share the map and are forgotten by the driver.
+        from .builds import driver as build_driver
+
+        try:
+            await build_driver.tick_builds(self)
+        except Exception:  # noqa: BLE001 - never let builds stop the runs
+            log.exception("workflow runner: advancing project builds failed")
         active = set(run_ids)
         for rid in list(self._locks):
+            if rid.startswith("build:"):
+                continue
             if rid not in active and not self._locks[rid].locked():
                 self._locks.pop(rid, None)
                 self._lock_loops.pop(rid, None)
