@@ -221,6 +221,7 @@ any other origin must be added, or live task streams are rejected.
 | `CO_ADMIN_EMAIL` / `CO_ADMIN_PASSWORD` | *(unset)* | Bootstrap first admin (else use the setup screen) |
 | `CO_BIND_HOST` | `127.0.0.1` | Interface `start.sh` binds the backend to (shell or `backend/.env`). Also co-guard's **approval address**: use a literal IP (a hostname is resolved once and must have exactly one address; `0.0.0.0` means loopback). Logged at startup |
 | `CO_BACKEND_PORT` | `8200` | Backend port (`start.sh` reads it from the shell or `backend/.env` and passes it on); the approval address's port |
+| `CO_NOTIFY_WEBHOOK` | *(unset)* | A Slack-style incoming webhook. When set, a project build that starts waiting for a person posts one short message (its title, the plain reason and a link) there. Off when unset |
 | `CO_PUBLIC_URL` | *(unset)* | The UI's public base URL, for links in notifications and the editor setup address |
 | `CO_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Reverse-proxy IP(s) trusted for `X-Forwarded-For` (read by `start.sh` from the shell or `backend/.env`; not by the app) |
 | `CO_CORS_ORIGINS` | localhost dev origins (`start.sh` sets it from `CO_FRONTEND_PORT` if unset) | JSON list; CORS **and** WebSocket Origin allowlist |
@@ -1833,6 +1834,13 @@ started the build, or a maintainer, can stop it.
   When the project folder was empty at the start, the first milestone runs without the test step, because it sets
   the project up.
 
+### Notifications
+
+Set `CO_NOTIFY_WEBHOOK` (a Slack-style incoming webhook; see [Configuration](#configuration-backendenv-prefix-co_)) and
+a build that starts waiting for a person (a plan to check, a milestone to look at, a wait for the limit, a final
+review) posts one short message: its title, the plain reason and a link (`CO_PUBLIC_URL` gives the full address). It is
+sent once per change, never planner text or agent output. Unset, nothing is sent.
+
 ### What it never does (safety)
 
 - The build **never answers guard asks, critical-task approvals or "Allow and run"**. Those wait for a person, and
@@ -1849,8 +1857,8 @@ started the build, or a maintainer, can stop it.
 - **Saved custom workflows** as the build's recipe (built-in templates only for now).
 - **Running milestones side by side.** One at a time, in order.
 - **Publishing.** Nothing is pushed, merged or deployed; do that yourself when you are happy.
-- **Notifications.** A waiting build shows on Home under "Needs you" (for projects you can work on); it does not send
-  messages.
+- **Per-person notifications.** A waiting build shows on Home under "Needs you" (one list of the builds you can see
+  that wait for a person). The only message sent is the one to `CO_NOTIFY_WEBHOOK`, and nothing goes to individuals.
 
 ---
 
