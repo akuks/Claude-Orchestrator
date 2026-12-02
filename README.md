@@ -14,8 +14,9 @@ port map is in
 [`docs/research/jspark-forge-feature-inventory.md`](docs/research/jspark-forge-feature-inventory.md).
 
 > **Status:** multi-user login and roles, PostgreSQL, the co-guard agent guard and
-> forge port phases 1 to 7d are in. The newest are workflow run control, steps side
-> by side, Claude plan limits and upkeep. Several parts are tested only against a
+> forge port phases 1 to 7g are in, plus phases 8a to 8c. The newest are a track
+> record on each decision, personal preferences, team decisions in your own editor,
+> and the Capacity card and project Activity tab. Several parts are tested only against a
 > mock `claude`: see [Check on a real run](#check-on-a-real-run). Upgrading? Read
 > [Upgrade notes](#upgrade-notes) first.
 
@@ -37,7 +38,7 @@ port map is in
   [Steps side by side](#steps-side-by-side) · [Workflow templates](#workflow-templates) ·
   [Typed outputs, retry and budget](#typed-outputs-retry-and-budget)
 - **Projects and code:** [Launch list](#launch-list) · [Code map](#code-map) ·
-  [Database tab](#database-tab) ·
+  [Activity tab](#activity-tab) · [Database tab](#database-tab) ·
   [Recommended tools](#recommended-tools-for-projects-with-a-user-interface) ·
   [Where connected tools start](#where-connected-tools-start) ·
   [Published outside the project](#published-outside-the-project)
@@ -70,6 +71,9 @@ port map is in
 | | MCP governance: server registry (3 scopes), AES-256-GCM credential vault, tool policies (auto-approve / require approval / block), connection test, tool discovery, call observability | [Action policy](#action-policy) |
 | **Memory & decisions** | Projects mapped to repos, **Discover** existing Claude Code folders, context assembly (instructions + living memory + relevant past summaries), auto-updated `memory.md` | [REST API](#rest-api) |
 | | Numbered project decisions (`D-001`), shown to agents before they edit the files they cover, with a health check | [Decision memory](#decision-memory) |
+| | A track record on each decision: how often agents were shown it and how those tasks went, with a flag on ones that keep going with trouble | [Decision memory](#decision-memory) |
+| | Personal preferences: a short list of your own working habits added to the tasks you start | [Personal preferences](#personal-preferences) |
+| | Team decisions in your own Claude Code or Cursor, read-only, with a personal key (off until an admin turns it on) | [Team decisions in your editor](#team-decisions-in-your-editor) |
 | | Suggested decisions from runs, thread lessons and answers; "may be out of date" flags | [Suggested decisions](#suggested-decisions) |
 | | Model tiers (strongest / standard / light), helper presets, task **briefs** that co-guard enforces for file tools | [Helper tiers and briefs](#helper-tiers-and-briefs) |
 | **Workflows** | Workflows drawn as a connected flow, in plain words, with built-in templates, export and import | [Workflow templates](#workflow-templates) |
@@ -80,6 +84,7 @@ port map is in
 | | Cron schedules (presets + raw), next-run preview, pause / resume, run now, run history, reusable templates + 6 automation presets, Slack notifications | [Agents](#agents) |
 | **Projects & code** | A launch list per project, a scope nudge on new tasks, critical-path warnings | [Launch list](#launch-list) |
 | | A code map (an outside indexing tool) with freshness, decisions and old-code notes on each answer | [Code map](#code-map) |
+| | An **Activity** tab: commits per day, bigger changes, contributors, and which commits tasks made | [Activity tab](#activity-tab) |
 | | A **Database** tab drawn from the project's SQL migration files | [Database tab](#database-tab) |
 | | Recommended tools and design-skill text for projects with a user interface | [Recommended tools](#recommended-tools-for-projects-with-a-user-interface) |
 | | Connected tools start from a private folder, not the project folder | [Where connected tools start](#where-connected-tools-start) |
@@ -88,7 +93,7 @@ port map is in
 | | Claude plan limits: a banner, and work waits for the reset instead of failing | [Claude plan limits](#claude-plan-limits) |
 | | Budget bands and the so-far line per thread | [Token care and questions](#token-care-and-questions) |
 | | A spending limit per workflow run | [Typed outputs, retry and budget](#typed-outputs-retry-and-budget) |
-| **System & upkeep** | A **System health** page for admins (15 checks, including a guard self-test) | [System health](#system-health) |
+| **System & upkeep** | A **System health** page for admins (15 checks, including a guard self-test) and a **Capacity** card (how many more runs fit at once) | [System health](#system-health) |
 | | Licence hints on projects | [Licence hints](#licence-hints) |
 | | Download the rules agents work under as `rules.md` | [Rules export](#rules-export) |
 | | Skill template and lint; check and update installed skill packs (pinned superpowers preset) | [Skill lint](#skill-lint), [Updating skill packs](#updating-skill-packs) |
@@ -2770,6 +2775,7 @@ Full interactive docs at `/docs`. Highlights:
 | `GET` | `/projects/{id}/decisions/health` | Which active decisions may be out of date |
 | `GET` · `POST` | `/projects/{id}/decisions/proposals` | Suggested decisions (`?status=pending\|all`, newest 100) / add one (contributor; 429 when 50 are pending) |
 | `POST` | `/projects/{id}/decisions/proposals/{pid}/accept` · `/reject` | Accept (send the final fields; makes a decision) / reject (maintainer; 409 when already reviewed) |
+| `POST` | `/projects/{id}/decisions/track/backfill` | Fill the track record from past runs (admin) |
 | `POST` | `/tasks/{id}/decision-proposals` | Suggest a decision (also open to the run's own agent token; 3 per task) |
 | `GET` | `/handoffs/open` | Threads to pick up again (Home) |
 | `DELETE` | `/tasks/{id}` | Delete a task (or thread); cleans sandbox workspace |
@@ -2780,6 +2786,14 @@ Full interactive docs at `/docs`. Highlights:
 
 **Projects & memory** — `/projects` CRUD · `/projects/discover` · `/projects/import`
 · `/projects/{id}/memory[/regenerate]` · `/projects/{id}/summaries` · `/projects/{id}/stats`
+· `/projects/{id}/activity` (`?days=`, `?min_lines=`)
+
+**You** — `GET` / `PUT /me/preferences` (your preferences) · `GET` / `POST /me/editor-keys`,
+`DELETE /me/editor-keys/{id}` (your editor keys; browser session only, the key text is returned once)
+
+**Editor endpoint** — `POST /mcp` (read-only decisions for your own editor; `Authorization: Bearer coe_…`,
+no cookies; see [Team decisions in your editor](#team-decisions-in-your-editor)). This is separate from the
+`/mcp/servers` routes below.
 
 **MCP** — `/mcp/servers` CRUD · `/mcp/servers/{id}/test` · `/mcp/servers/{id}/policies`
 · `/mcp/observability`
@@ -2791,6 +2805,9 @@ Full interactive docs at `/docs`. Highlights:
 
 **Security & usage** — `/findings` + `/summary` + `PATCH /{id}` · `/usage/summary`
 · `/usage/timeseries` · `/usage/by-project` · `/usage/by-model`
+
+**Admin** — `/admin/health` (+ `/capacity`, `/retention`) · `GET /admin/editor-keys`,
+`DELETE /admin/editor-keys/{id}`
 
 **Webhooks / system** — `POST /webhooks/github` · `GET /system/claude` · `GET /health`
 
@@ -2810,6 +2827,8 @@ Streamed events are normalized to: `started`, `context`, `mcp`, `system`,
 
 ```bash
 cd backend && python -m pytest -q      # units + API integration (mock claude)
+cd frontend && npx vitest run          # screen tests
+cd frontend && npm run build           # the production build
 ```
 
 Unit tests cover the vault, risk classification, transient-failure detection,
@@ -2818,8 +2837,9 @@ Integration tests exercise the task lifecycle, approval auto-gate/approve/reject
 reports, usage, agents, schedules-run-agents, and the GitHub webhook — all against a mock `claude`
 binary. Each feature section above has its own tests, also against the mock; what
 still needs a real `claude` is listed in [Check on a real run](#check-on-a-real-run).
-**GitHub Actions** (`.github/workflows/ci.yml`) runs the backend suite and
-the frontend build on every push/PR.
+**GitHub Actions** (`.github/workflows/ci.yml`) runs the backend suite twice (on SQLite and on
+PostgreSQL) and the frontend build on every push/PR. On a busy machine a few long screen tests
+(the workflow editor) can time out; `npx vitest run --testTimeout=30000` gives them room.
 
 ---
 
@@ -2898,6 +2918,9 @@ are, treat what they show as unconfirmed. Tick them off on your first live runs.
   index through an outside tool ([Code map](#code-map)).
 - **Parked:** council mode (several helpers voting) and secrets kept by name were never built in this app;
   they are not planned.
+- **One process:** the login lockout and the editor endpoint's limits (60 calls a minute per key,
+  20 bad keys a minute per address) are kept in memory, so they assume the single server process the
+  [Upgrade notes](#upgrade-notes) require, and they reset on restart.
 - **Deferred:** an audit log, sign-in with GitHub / SSO, `docker-compose`, auto
   codebase overviews, full-text search, per-project task serialization, and
   OS-level isolation per task ([Seatbelt limits](#seatbelt-limits)).
