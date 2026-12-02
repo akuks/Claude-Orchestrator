@@ -200,6 +200,20 @@ describe('WorkflowsView: list page', () => {
     expect(items).toEqual(['Start from a template', 'Start blank', 'Import from a file'])
   })
 
+  it('offers Build a project to people who can work on a project, and not to viewers', async () => {
+    api.listWorkflows.mockResolvedValue([])
+    api.listProjects.mockResolvedValue([{ id: 'p1', name: 'Proj', my_role: 'contributor' }])
+    view = await render(<WorkflowsView />)
+    await flush()
+    expect(view.container.querySelector('[data-testid="build-a-project"]')).not.toBeNull()
+    await view.unmount()
+    api.listProjects.mockResolvedValue([{ id: 'p1', name: 'Proj', my_role: 'viewer' }])
+    view = await render(<WorkflowsView />)
+    await flush()
+    expect(view.container.querySelector('[data-testid="build-a-project"]')).toBeNull()
+    api.listProjects.mockImplementation(async () => [{ id: 'p1', name: 'Proj', directory: '/x' }])
+  })
+
   it('shows a friendly empty state with a template button', async () => {
     api.listWorkflows.mockResolvedValue([])
     view = await render(<WorkflowsView isAdmin />)

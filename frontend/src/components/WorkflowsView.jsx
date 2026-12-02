@@ -10,6 +10,7 @@ import {
   EllipsisOutlined,
   FileAddOutlined,
   ImportOutlined,
+  ToolOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -21,6 +22,7 @@ import StageFields from '../gates/StageFields'
 import AgentItems from '../gates/AgentItems'
 import TemplatePicker, { missingAgents, templateHint } from '../gates/TemplatePicker'
 import ImportWorkflow from '../gates/ImportWorkflow'
+import StartBuild from './builds/StartBuild'
 import { RUN_STATUS_COLOR, budgetPayload, exportFileName, formStage, runStatusText, runStepText, stageKind, stagePayload } from '../gates/gates'
 import FlowCanvas from '../flow/FlowCanvas'
 import FlowPreview from '../flow/FlowPreview'
@@ -504,8 +506,23 @@ export default function WorkflowsView({ agents = [], isAdmin = false, runWorkflo
   const [runWf, setRunWf] = useState(null)
   const [viewing, setViewing] = useState(null)
   const [, navigate] = useRoute()
+  const [buildOpen, setBuildOpen] = useState(false)
+  const [buildProjects, setBuildProjects] = useState([]) // projects the viewer may start a build on
   const [loaded, setLoaded] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    Promise.resolve(api.listProjects?.())
+      .then((ps) => {
+        if (!live) return
+        setBuildProjects((ps || []).filter((p) => isAdmin || p.my_role === 'contributor' || p.my_role === 'maintainer'))
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [isAdmin])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -619,6 +636,11 @@ export default function WorkflowsView({ agents = [], isAdmin = false, runWorkflo
           <Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>
             Refresh
           </Button>
+          {buildProjects.length > 0 && (
+            <Button icon={<ToolOutlined />} data-testid="build-a-project" onClick={() => setBuildOpen(true)}>
+              Build a project
+            </Button>
+          )}
           {isAdmin && (
             <Dropdown menu={{ items: NEW_MENU, onClick: onNewMenu }} trigger={['click']}>
               <Button type="primary" icon={<PlusOutlined />} data-testid="new-workflow">
@@ -673,6 +695,15 @@ export default function WorkflowsView({ agents = [], isAdmin = false, runWorkflo
       )}
 
       <TemplatePicker open={pickerOpen} presets={presets} onClose={() => setPickerOpen(false)} onPick={fromTemplate} />
+      <StartBuild
+        open={buildOpen}
+        projects={buildProjects}
+        onClose={() => setBuildOpen(false)}
+        onStarted={(b) => {
+          setBuildOpen(false)
+          navigate({ page: 'builds', id: b.id })
+        }}
+      />
       <ImportWorkflow open={importOpen} onClose={() => setImportOpen(false)} onImported={imported} />
       <WorkflowEditor open={modalOpen} workflow={editing} prefill={prefill} hint={hint} missing={missing} agents={agents} onClose={() => setModalOpen(false)} onSaved={refresh} />
       <FlowPreview

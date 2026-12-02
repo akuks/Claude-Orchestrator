@@ -36,6 +36,7 @@ import {
   SafetyOutlined,
   TeamOutlined,
   FileTextOutlined,
+  ToolOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { when } from '../time'
@@ -46,6 +47,7 @@ import ProjectCards from '../projects/ProjectCards'
 import LicenceBadge from '../projects/LicenceBadge'
 import GuardSettings from '../guard/GuardSettings'
 import { canEditGuard } from '../guard/guard'
+import BuildsTab from './builds/BuildsTab'
 import DecisionsPane from '../decisions/DecisionsPane'
 import LaunchTab from '../launch/LaunchTab'
 import CodeMapSection from '../codemap/CodeMapSection'
@@ -534,6 +536,21 @@ export function ProjectDrawer({ project, tab, onTab, currentUser, onClose, onSav
                     setRuleDraft(d)
                     onTab('guard')
                   }}
+                />
+              ),
+            },
+            {
+              key: 'builds',
+              label: (
+                <span>
+                  <ToolOutlined /> Builds
+                </span>
+              ),
+              children: (
+                <BuildsTab
+                  key={project.id}
+                  project={project}
+                  canAct={currentUser?.role === 'admin' || project.my_role === 'contributor' || project.my_role === 'maintainer'}
                 />
               ),
             },

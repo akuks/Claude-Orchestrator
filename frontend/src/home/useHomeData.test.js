@@ -8,6 +8,20 @@ const hoursAgo = (h) => new Date(NOW - h * 3600_000).toISOString()
 describe('selectNeedsYou', () => {
   const base = { approvals: [], failedTasks: [], schedules: [], creds: { claude: 'own' }, me, now: NOW }
 
+  it('lists project builds that wait for a person, not ones that run or finished', () => {
+    const builds = [
+      { id: 'b1', title: 'Site', status: 'plan_ready', project_name: 'Alpha' },
+      { id: 'b2', title: 'Api', status: 'running' },
+      { id: 'b3', title: 'Old', status: 'completed' },
+      { id: 'b4', title: 'Lim', status: 'waiting', waiting_kind: 'limit' },
+    ]
+    const items = selectNeedsYou({ ...base, builds })
+    expect(items.map((i) => [i.kind, i.id])).toEqual([['build', 'b1'], ['build', 'b4']])
+    expect(items[0].title).toBe('Site: The plan is ready')
+    expect(items[0].detail).toBe('Alpha')
+    expect(items[1].title).toBe('Lim: The spending limit is reached')
+  })
+
   it('is empty when nothing needs the viewer', () => {
     expect(selectNeedsYou(base)).toEqual([])
     expect(selectNeedsYou({ me, now: NOW })).toEqual([])
