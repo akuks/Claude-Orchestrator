@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import _alembic_cfg, _baseline_metadata, run_migrations
 
-HEAD = "0026"  # the latest revision
+HEAD = "0027"  # the latest revision
 
 
 def _tables(db) -> set[str]:
@@ -1029,3 +1029,67 @@ def test_migration_0026_upgrade_downgrade(scratch_url):
                 sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
 
     assert _inspect(url, check_down) == ("u26@test.local", "0025")
+
+
+def test_migration_0027_upgrade_downgrade(scratch_url):
+    import pathlib
+
+    from alembic import command
+
+    src = (pathlib.Path(__file__).parent.parent / "migrations" / "versions" / "0027_project_builds.py").read_text()
+    assert "autocommit_block" not in src and 'down_revision = "0026"' in src
+    url = scratch_url
+    command.upgrade(_alembic_cfg(url), "0026")
+
+    def old_rows(sc, insp):  # a project and a saved workflow from before 0027
+        sc.exec_driver_sql(
+            "INSERT INTO projects (id, name, slug, directory, default_model, env, memory, memory_enabled, archived,"
+            " auto_review_prs, created_at) VALUES ('p27', 'p27', 'p27', '/x', 'sonnet', '{}', '', true, false, false,"
+            " CURRENT_TIMESTAMP)")
+        sc.exec_driver_sql(
+            "INSERT INTO workflows (id, name, stages, created_at) VALUES ('w27', 'old', '[]', CURRENT_TIMESTAMP)")
+
+    _inspect(url, old_rows)
+    command.upgrade(_alembic_cfg(url), "0027")
+
+    def check(sc, insp):
+        assert "project_builds" in insp.get_table_names()
+        cols = {c["name"]: c for c in insp.get_columns("project_builds")}
+        assert set(cols) == {
+            "id", "project_id", "created_by", "title", "goal", "status", "stop_mode", "template", "test_command",
+            "started_empty", "budget_usd", "spent_usd", "plan_task_id", "plan_raw", "milestones", "current",
+            "final_task_id", "waiting_reason", "waiting_kind", "resume_status", "log", "version", "created_at",
+            "updated_at", "finished_at"}
+        for name in ("project_id", "title", "goal", "status", "stop_mode", "template", "test_command", "spent_usd",
+                     "milestones", "current", "log", "version", "created_at", "updated_at"):
+            assert not cols[name]["nullable"], name
+        fks = {tuple(fk["constrained_columns"]): (fk["referred_table"], (fk.get("options") or {}).get("ondelete"))
+               for fk in insp.get_foreign_keys("project_builds")}
+        assert fks == {("project_id",): ("projects", "CASCADE")}
+        assert ["project_id"] in [i["column_names"] for i in insp.get_indexes("project_builds")]
+        assert ["status"] in [i["column_names"] for i in insp.get_indexes("project_builds")]
+        wcols = {c["name"]: c for c in insp.get_columns("workflows")}
+        assert wcols["build_id"]["nullable"]
+        sc.exec_driver_sql(
+            "INSERT INTO project_builds (id, project_id, title, goal, created_at, updated_at)"
+            " VALUES ('b27', 'p27', 't', 'g', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")
+        row = sc.exec_driver_sql(
+            "SELECT status, stop_mode, template, test_command, spent_usd, milestones, current, log, version"
+            " FROM project_builds WHERE id='b27'").one()
+        old = sc.exec_driver_sql("SELECT build_id FROM workflows WHERE id='w27'").scalar()
+        js = [v if isinstance(v, list) else json.loads(v) for v in (row[5], row[7])]
+        row = (*row[:4], float(row[4]), js[0], row[6], js[1], row[8])
+        return (row, old, sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
+
+    assert _inspect(url, check) == (
+        ("planning", "milestone", "planned", "", 0.0, [], -1, [], 1), None, "0027")
+    command.upgrade(_alembic_cfg(url), "0027")  # again: nothing to do
+    command.downgrade(_alembic_cfg(url), "0026")
+
+    def check_down(sc, insp):
+        assert "project_builds" not in insp.get_table_names()
+        assert "build_id" not in {c["name"] for c in insp.get_columns("workflows")}
+        return (sc.exec_driver_sql("SELECT name FROM workflows WHERE id='w27'").scalar(),
+                sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
+
+    assert _inspect(url, check_down) == ("old", "0026")

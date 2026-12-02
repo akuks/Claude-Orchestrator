@@ -28,7 +28,10 @@ from ..guard import custom as guard_custom
 from ..guard import policy_store
 from ..guard import trust as guard_trust
 from ..resume import activity, gitfacts
-from ..models import ActionRule, McpServer, Project, ProjectDecision, ProjectMember, Task, TaskSummary, Team, User, UserCredential
+from ..models import (
+    ActionRule, McpServer, Project, ProjectBuild, ProjectDecision, ProjectMember, Task, TaskSummary, Team, User,
+    UserCredential,
+)
 from ..schemas import (
     MemberIn,
     MemberOut,
@@ -631,6 +634,7 @@ async def delete_project(project_id: str, request: Request):
         await s.execute(delete(ProjectMember).where(ProjectMember.project_id == project_id))
         await s.execute(delete(ActionRule).where(ActionRule.project_id == project_id))
         await s.execute(delete(ProjectDecision).where(ProjectDecision.project_id == project_id))
+        await s.execute(delete(ProjectBuild).where(ProjectBuild.project_id == project_id))  # FK cascade, SQLite too
         await s.delete(project)
         await s.commit()
 

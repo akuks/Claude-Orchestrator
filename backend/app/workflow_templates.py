@@ -128,20 +128,28 @@ def export_markdown(wf) -> str:
     return "\n".join(parts)
 
 
-def parse_import(text: str) -> dict:
+def extract_json_block(text: str):
+    """The import rule: the text holds exactly one ```json block and it is valid JSON. Returns the parsed value,
+    or raises ValueError with a plain reason. Shared by the workflow import and the project build plan."""
     if not isinstance(text, str):
-        raise ValueError("The import text must be text")
-    if len(text.encode("utf-8", "replace")) > MAX_IMPORT_BYTES:
-        raise ValueError("The import is larger than 64 KB")
+        raise ValueError("The text must be text")
     blocks = _JSON_BLOCK.findall(text)
     if len(blocks) != 1:
         raise ValueError(
             "Expected exactly one ```json block, found " + ("none" if not blocks else str(len(blocks)))
         )
     try:
-        data = json.loads(blocks[0])
+        return json.loads(blocks[0])
     except ValueError as e:
         raise ValueError(f"The json block is not valid JSON: {e}") from None
+
+
+def parse_import(text: str) -> dict:
+    if not isinstance(text, str):
+        raise ValueError("The import text must be text")
+    if len(text.encode("utf-8", "replace")) > MAX_IMPORT_BYTES:
+        raise ValueError("The import is larger than 64 KB")
+    data = extract_json_block(text)
     if not isinstance(data, dict):
         raise ValueError("The json block must be an object with name, description and stages")
     out = {"name": data.get("name"), "description": data.get("description"), "stages": data.get("stages")}

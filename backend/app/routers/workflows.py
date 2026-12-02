@@ -169,10 +169,17 @@ async def import_workflow(payload: ImportBody, request: Request):
 @router.get("/{workflow_id}/export")
 async def export_workflow(workflow_id: str):
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-    if wf is None:
-        raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
     return Response(wft.export_markdown(wf), media_type="text/markdown; charset=utf-8")
+
+
+async def _get_saved(s, workflow_id: str) -> Workflow:
+    """A saved workflow; a project build's own hidden row (phase 9a) is not one (404), so it is never listed,
+    exported, changed, deleted or run from here."""
+    wf = await s.get(Workflow, workflow_id)
+    if wf is None or wf.build_id is not None:
+        raise HTTPException(404, "Workflow not found")
+    return wf
 
 
 async def _validate_agents(s, stages: list) -> None:
@@ -256,7 +263,9 @@ async def create_workflow(payload: WorkflowCreate, request: Request):
 @router.get("", response_model=list[WorkflowOut])
 async def list_workflows():
     async with SessionLocal() as s:
-        rows = (await s.execute(select(Workflow).order_by(Workflow.created_at.desc()))).scalars().all()
+        rows = (await s.execute(
+            select(Workflow).where(Workflow.build_id.is_(None)).order_by(Workflow.created_at.desc())
+        )).scalars().all()
     return [WorkflowOut.model_validate(w) for w in rows]
 
 
@@ -265,9 +274,7 @@ async def update_workflow(workflow_id: str, payload: WorkflowUpdate, request: Re
     ensure_admin(request.state.principal)
     data = payload.model_dump(exclude_unset=True)
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
         mp = data.pop("max_parallel", None) if "max_parallel" in data else None
         if "stages" in data:
             if "max_parallel" not in payload.model_fields_set:
@@ -292,9 +299,7 @@ async def update_workflow(workflow_id: str, payload: WorkflowUpdate, request: Re
 async def delete_workflow(workflow_id: str, request: Request):
     ensure_admin(request.state.principal)
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
         await s.delete(wf)
         await s.commit()
 
@@ -302,9 +307,7 @@ async def delete_workflow(workflow_id: str, request: Request):
 @router.post("/{workflow_id}/run", response_model=WorkflowRunSummaryOut, status_code=201)
 async def run_workflow(workflow_id: str, payload: WorkflowRunCreate, request: Request):
     async with SessionLocal() as s:
-        wf = await s.get(Workflow, workflow_id)
-        if wf is None:
-            raise HTTPException(404, "Workflow not found")
+        wf = await _get_saved(s, workflow_id)
         # Contributor on every project the stages touch (no project = anyone).
         project_ids = await workflow_projects(s, wf)
         for pid in project_ids:
