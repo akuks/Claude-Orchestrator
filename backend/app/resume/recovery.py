@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from ..redaction import clean_text, redact
 from . import logfmt
 from .handoff import running_at_cutoff
-from .texts import GONE_LINE, GUEST_TAIL, IN_FLIGHT_ADVICE, RECORD_HEAD, RECORD_TAIL
+from .texts import GONE_LINE, GUEST_TAIL, IN_FLIGHT_ADVICE, PAUSED_HEAD, RECORD_HEAD, RECORD_TAIL
 
 STALE_SECONDS = 120
 SWEEP_SECONDS = 60
@@ -320,12 +320,15 @@ def build_record(task, events, spool_raw, workspace, last_save_at, now, *, why: 
 
 
 def render_record(record: dict, external: bool) -> str:
-    """The record as the injected text: RECORD_HEAD ... RECORD_TAIL
+    """The record as the injected text: RECORD_HEAD (PAUSED_HEAD for a paused record) ... RECORD_TAIL
     (+ GUEST_TAIL for an external or quarantined project)."""
     r = record if isinstance(record, dict) else {}
     at = aware(r.get("at"))
-    lines = [RECORD_HEAD.format(hhmm=at.astimezone(timezone.utc).strftime("%H:%M") if at else "--:--",
-                                why=_text(r.get("why"), 100) or "unknown")]
+    if r.get("paused"):  # a person's pause: the note, not "cut off"
+        lines = [PAUSED_HEAD]
+    else:
+        lines = [RECORD_HEAD.format(hhmm=at.astimezone(timezone.utc).strftime("%H:%M") if at else "--:--",
+                                    why=_text(r.get("why"), 100) or "unknown")]
     flight = [f for f in r.get("in_flight") or [] if isinstance(f, dict)]
     if flight:
         lines.append("In flight when it stopped:")
