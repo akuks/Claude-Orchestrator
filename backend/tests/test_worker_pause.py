@@ -570,7 +570,7 @@ def test_cancel_during_a_held_recovery_ends_the_step_cancelled(client, monkeypat
     from app.resume import handoff
 
     rid = mk_run(held=True)
-    tid = mk_task(workflow_run_id=rid)
+    tid = mk_task(workflow_run_id=rid, recovery={**_paused_record(), "paused": False, "spent_before": 0.3})
     w = worker()
     real = handoff.snapshot
 
@@ -580,9 +580,13 @@ def test_cancel_during_a_held_recovery_ends_the_step_cancelled(client, monkeypat
         return await real(task_id, reason, **kw)
 
     monkeypatch.setattr(handoff, "snapshot", snapshot)
+    _seed_usage_row(tid, 0.2)  # the cut-off segment's last estimate
     out, held = _recover_live(tid)
     assert out == "cancelled" and held == []
-    assert get_task(tid).status == "cancelled" and tid not in w._cancelled
+    t, row = get_task(tid), usage_row(tid)
+    assert t.status == "cancelled" and tid not in w._cancelled
+    # Backlog E: the earlier segments (0.3) and the cut-off one (0.2), on the step and its usage row alike
+    assert abs(t.total_cost_usd - 0.5) < 1e-9 and abs(row.est_cost_usd - 0.5) < 1e-9
 
 
 def _cancel_lands_at_park(monkeypatch, w, tid):
@@ -667,6 +671,37 @@ def test_late_cancel_end_leaves_a_row_resumed_meanwhile_alone(client, monkeypatc
     t = get_task(tid)
     assert ended is False and t.status == "queued" and t.completed_at is None
     assert seen == [] and t.total_cost_usd is None and abs(t.recovery["spent_before"] - 0.3) < 1e-9
+    set_task(tid, status="cancelled")
+
+
+def test_a_lost_cancel_end_race_writes_nothing(client, monkeypatch):
+    """Backlog E: the late cancel end loses its race (a Resume queued the row meanwhile): its write is rolled
+    back, the usage row keeps its figure and no `completed` event goes out."""
+    tid = mk_task(status="paused", recovery={**_paused_record(), "spent_before": 0.3})
+    _seed_usage_row(tid, 0.1)
+    w = worker()
+    seen = _completed_publishes(monkeypatch, tid)
+    real = w._emit_critical_paths
+
+    async def resumed_meanwhile(task_id, ctx, emit):
+        if task_id == tid:
+            async with SessionLocal() as s:
+                (await s.get(Task, tid)).status = "queued"
+                await s.commit()
+        return await real(task_id, ctx, emit)
+
+    monkeypatch.setattr(w, "_emit_critical_paths", resumed_meanwhile)
+    w._cancelled.add(tid)
+    w._run_edits[tid] = [{"tool": "Edit", "path": "x.py"}]
+    try:
+        ended = portal().call(w._end_if_cancelled_paused, tid)
+    finally:
+        w._cancelled.discard(tid)
+        w._run_edits.pop(tid, None)
+    t, row = get_task(tid), usage_row(tid)
+    assert ended is False and seen == [] and t.status == "queued" and t.completed_at is None
+    assert t.total_cost_usd is None and abs(t.recovery["spent_before"] - 0.3) < 1e-9
+    assert abs(row.est_cost_usd - 0.1) < 1e-9
     set_task(tid, status="cancelled")
 
 
