@@ -231,7 +231,9 @@ def test_resume_continues_its_own_session_with_the_note(client, tmp_path):
     args = read_probe_args(key)
     assert args is not None and args[args.index("--resume") + 1] == "s1"
     prompt = probe_prompt(key)
-    assert PAUSED_NOTE in prompt and prompt.startswith(PAUSED_HEAD)
+    # a Context Store doc another test left (global scope) puts its index first: the record leads what follows
+    body = prompt.split("\n\n---\n\n# Task\n\n", 1)[1] if prompt.startswith("## Knowledge Base") else prompt
+    assert PAUSED_NOTE in body and body.startswith(PAUSED_HEAD)
     t = get_task(tid)
     assert t.recoveries == 0 and t.recovery["pending"] is False
     # a second resume of a finished step does nothing
