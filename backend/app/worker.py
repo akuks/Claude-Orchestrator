@@ -400,12 +400,15 @@ class WorkerManager:
 
         timer.add_done_callback(_done)
 
-    async def _end_cancelled_queued(self, s, task: Task, *, only_from: str | None = None) -> bool:
+    async def _end_cancelled_queued(self, s, task: Task, *, only_from: str | None = None,
+                                    folded: float = 0.0) -> bool:
         """A cancelled step that never runs again (cancelled while queued or in a retry backoff): CANCELLED,
         the `completed` event, the critical-path warning for the edits of its earlier attempts, and its
         cancel / edit bookkeeping dropped. ``only_from``: the row ends only while its status is still that
         one (one conditional write: a Resume or a pickup during the awaits here wins), else nothing is
-        written or sent and the answer is False."""
+        written or sent and the answer is False. ``folded``: what the caller has already folded into
+        total_cost_usd (_fold_spent with the stopped segment). A step that had been paused gets its
+        segments' cost on its usage row too, in the same commit that sets ``spent_before`` to 0 (once)."""
         task_id = task.id
         self._cancelled.discard(task_id)
         edits = self._run_edits.pop(task_id, None)
@@ -413,9 +416,10 @@ class WorkerManager:
         if edits:
             await self._emit_critical_paths(task_id, {"edit_calls": edits}, self._emit_offline_for(task_id))
         if only_from is None:
-            self._fold_spent(task)
+            paused_cost = folded + self._fold_spent(task)
             task.status = Status.CANCELLED
             task.completed_at = _now()
+            await self._usage_row_paused_cost(s, task_id, paused_cost)
             await s.commit()
         else:
             # the fold worked out from the read, written only with the status change (the object untouched:
@@ -429,9 +433,11 @@ class WorkerManager:
                 values["total_cost_usd"] = (task.total_cost_usd or 0.0) + spent
             res = await s.execute(update(Task).where(Task.id == task_id, Task.status == only_from)
                                   .values(**values).execution_options(synchronize_session=False))
-            await s.commit()
             if not res.rowcount:
+                await s.rollback()
                 return False
+            await self._usage_row_paused_cost(s, task_id, folded + spent)
+            await s.commit()
         await broker.publish(
             task_id, {"seq": 0, "type": "completed", "payload": {"status": Status.CANCELLED}}
         )
@@ -1255,6 +1261,18 @@ class WorkerManager:
         return spent
 
     @staticmethod
+    async def _usage_row_paused_cost(s, task_id: str, paused_cost: float) -> None:
+        """A step ending cancelled after a pause: its usage row's cost becomes what its segments cost (a plain
+        assignment: the row's last estimate is one of those segments, already counted in it). Nothing when it
+        had no paused cost. The caller commits."""
+        if not paused_cost:
+            return
+        row = await s.get(TaskUsage, task_id)
+        if row is not None:
+            row.est_cost_usd = paused_cost
+            row.updated_at = _now()
+
+    @staticmethod
     async def _usage_est(task_id: str) -> float:
         """The step's stored running estimate (TaskUsage.est_cost_usd); 0 when none. Never raises."""
         try:
@@ -1305,8 +1323,7 @@ class WorkerManager:
             if t is not None and task_id in self._cancelled:
                 # Cancel landed while this wind-down was at work (no process left to stop): it ends here
                 cancelled = True
-                self._fold_spent(t, segment)
-                await self._end_cancelled_queued(s, t)
+                await self._end_cancelled_queued(s, t, folded=self._fold_spent(t, segment))
             elif t is not None:
                 self._park_row(t, record, external, resume_before, t.session_id,
                                spent_before=self._spent_before(t.recovery) + segment)
@@ -1396,8 +1413,7 @@ class WorkerManager:
             if t is None or t.status != Status.RUNNING:
                 return "skipped"
             if held and task_id in self._cancelled:  # cancelled while this recovery was at work
-                self._fold_spent(t, segment)
-                await self._end_cancelled_queued(s, t)
+                await self._end_cancelled_queued(s, t, folded=self._fold_spent(t, segment))
                 return "cancelled"
             if held:
                 self._park_row(t, record, external, resume_before, session_id,

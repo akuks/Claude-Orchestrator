@@ -311,3 +311,8 @@ def test_worker_starts_the_linked_item(world, client):
     wait_task(client, tid)
     got = w["contrib"].get(w["base"]).json()["items"][0]
     assert got["status"] == "started" and got["started_at"]
+
+
+def test_admin_adding_an_item_to_a_missing_project_is_404(client):
+    r = client.post(f"/projects/nope-{_uid()}/launch/items", json={"title": "Ship billing"})
+    assert r.status_code == 404 and r.json()["detail"] == "Project not found"

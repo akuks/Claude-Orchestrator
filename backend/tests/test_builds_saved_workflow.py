@@ -382,6 +382,8 @@ def test_custom_references_follow_the_left_out_test_step(client):
 
 
 NOT_YOURS = "This workflow uses agents from a project you do not work on, so it cannot run in your build."
+AGENTS_LOST = ("The person who started this build can no longer use the agents this build's workflow needs (they "
+               "need a contributor role on every project those agents belong to)")
 
 
 async def _drop_member(pid, uid):
@@ -439,8 +441,114 @@ def test_the_actor_losing_the_agents_project_makes_the_build_wait(client):
         await _drop_member(w["other"], ann)
         await driver.tick_builds(r)
         b = await _b(bid)
-        assert b.status == "waiting" and b.waiting_kind == "creator_lost" and b.waiting_reason == driver.CREATOR_LOST
+        # the role lost is on the agents' project, not the build's: the reason says so
+        assert b.status == "waiting" and b.waiting_kind == "creator_lost" and b.waiting_reason == AGENTS_LOST
+        assert driver.AGENTS_LOST == AGENTS_LOST
         assert await _runs(bid) == []  # no milestone started for someone who cannot act
+
+    asyncio.run(go())
+
+
+def test_the_actor_losing_the_builds_own_project_keeps_the_creator_lost_words(client):
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        w = await _saved(ann)
+        bid = await _to_running(r, pid, ann, w["wf"])
+        await _drop_member(pid, ann)
+        await driver.tick_builds(r)
+        b = await _b(bid)
+        assert b.status == "waiting" and b.waiting_kind == "creator_lost" and b.waiting_reason == driver.CREATOR_LOST
+
+    asyncio.run(go())
+
+
+def test_a_build_waiting_on_the_actor_takes_the_new_reason_when_the_cause_changes(client):
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        w = await _saved(ann)
+        bid = await _to_running(r, pid, ann, w["wf"])
+        await driver.tick_builds(r)
+        assert len(await _runs(bid)) == 1  # a milestone at work: the actor is checked while waiting too
+        await _drop_member(w["other"], ann)
+        await driver.tick_builds(r)
+        b = await _b(bid)
+        assert b.waiting_kind == "creator_lost" and b.waiting_reason == AGENTS_LOST
+        await _drop_member(pid, ann)
+        await driver.tick_builds(r)
+        b = await _b(bid)
+        assert b.waiting_kind == "creator_lost" and b.waiting_reason == driver.CREATOR_LOST
+        await driver.tick_builds(r)  # the same cause: no new log line
+        texts = [e["text"] for e in (await _b(bid)).log]
+        assert texts.count(f"Waiting: {driver.CREATOR_LOST}") == 1 and texts.count(f"Waiting: {AGENTS_LOST}") == 1
+
+    asyncio.run(go())
+
+
+def test_the_per_tick_access_check_selects_only_the_pinned_agents(client):
+    """Every agent of a pinned copy is named by id: the check reads those agents, never every agent that has a
+    project."""
+    from sqlalchemy import event as sa_event
+
+    from app.database import engine
+
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        w = await _saved(ann)
+        bid = await _start(r, pid, ann, w["wf"])
+        seen = []
+
+        def spy(conn, cursor, statement, *a):
+            seen.append(statement)
+
+        async with SessionLocal() as s:
+            b = await s.get(ProjectBuild, bid)
+            user = await s.get(User, ann)
+            sa_event.listen(engine.sync_engine, "before_cursor_execute", spy)
+            try:
+                assert await svc.build_may_use(s, user, b) is True
+            finally:
+                sa_event.remove(engine.sync_engine, "before_cursor_execute", spy)
+        reads = [st for st in seen if "FROM agents" in st]
+        assert reads and all("agents.id IN" in st for st in reads), reads
+        assert not any("agents.project_id IS NOT NULL" in st for st in reads), reads
+
+    asyncio.run(go())
+
+
+def test_an_edit_that_fails_the_stage_check_says_so_in_the_log(client):
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        w = await _saved(ann)
+        bid = await _to_running(r, pid, ann, w["wf"])
+        async with SessionLocal() as s:
+            await s.delete(await s.get(Agent, w["writer"].id))
+            await s.commit()
+        problem = f"Unknown agent in stage 'Write': {w['writer'].id}"
+        hint = (f"The workflow's steps no longer check out: {problem}. "
+                "The next milestone will fail to start until this is fixed.")
+        await _act(bid, ann, svc.edit_build, (await _b(bid)).version, title="Todo, renamed")
+        b = await _b(bid)
+        assert b.title == "Todo, renamed"  # the edit still goes through
+        assert [e["text"] for e in b.log].count(hint) == 1
+        await _act(bid, ann, svc.edit_build, b.version, test_command="make test")
+        b = await _b(bid)
+        assert b.test_command == "make test" and [e["text"] for e in b.log].count(hint) == 2
+
+    asyncio.run(go())
+
+
+def test_an_edit_that_passes_the_stage_check_adds_no_hint(client):
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        w = await _saved(ann)
+        bid = await _to_running(r, pid, ann, w["wf"])
+        await _act(bid, ann, svc.edit_build, (await _b(bid)).version, title="Todo, renamed")
+        assert not any("no longer check out" in e["text"] for e in (await _b(bid)).log)
 
     asyncio.run(go())
 

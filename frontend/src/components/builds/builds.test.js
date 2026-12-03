@@ -55,6 +55,12 @@ describe('banner', () => {
     expect(banner(b({ status: 'running' }))).toBeNull()
     expect(banner(b({ status: 'completed' })).actions).toEqual([])
   })
+  it('nobody is running it: the reason the server gives, or the plain default', () => {
+    const lost = (waiting_reason) => banner(b({ waiting_kind: 'creator_lost', waiting_reason })).text
+    expect(lost(undefined)).toBe('The person who started this build can no longer work on this project. Take over to carry on as yourself.')
+    const agents = "The person who started this build can no longer use the agents this build's workflow needs (they need a contributor role on every project those agents belong to)"
+    expect(lost(agents)).toBe(`${agents}. Take over to carry on as yourself.`)
+  })
   it('uses the build waiting reason in plain words', () => {
     expect(banner(b({ waiting_kind: 'limit', waiting_reason: 'The spending limit is reached' })).text).toContain('spending limit')
   })

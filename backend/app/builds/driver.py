@@ -75,6 +75,9 @@ _PERSON_WAITS = frozenset({WAITING, PLAN_READY, FINAL_READY, FAILED})
 ACTING = frozenset({PLANNING, RUNNING, PAUSED, FINAL_REVIEW})
 
 CREATOR_LOST = "The person who started this build can no longer work on this project"
+# The same wait when the role lost is on a project one of a saved workflow's agents belongs to (not the build's own).
+AGENTS_LOST = ("The person who started this build can no longer use the agents this build's workflow needs (they "
+               "need a contributor role on every project those agents belong to)")
 LIMIT_REACHED = "The spending limit is reached"
 BUDGET_MIN = 0.01  # below this remainder nothing new starts (the runner's rule)
 THROUGH = "(through the project build)"
@@ -142,19 +145,20 @@ async def live_spend(s, build) -> tuple[float, dict[str, float]]:
     return total, {k: round(costs.get(rid, 0.0), 6) for k, rid in running.items()}
 
 
-async def _actor(s, build) -> User | None:
-    """The acting user when they are active and still at least contributor on the project, else None. A build from
-    a saved workflow also needs them to work on every project its agents belong to (as at Start)."""
+async def _actor(s, build) -> tuple[User | None, str]:
+    """(the acting user, None's reason): the user when they are active and still at least contributor on the
+    project, else None and CREATOR_LOST. A build from a saved workflow also needs them to work on every project its
+    agents belong to (as at Start), else None and AGENTS_LOST."""
     from .service import build_may_use
 
     user = await s.get(User, build.created_by) if build.created_by else None
     if user is None or not user.active:
-        return None
+        return None, CREATOR_LOST
     if await project_role(s, Principal(user), build.project_id) is None:
-        return None
+        return None, CREATOR_LOST
     if not await build_may_use(s, user, build):
-        return None
-    return user
+        return None, AGENTS_LOST
+    return user, CREATOR_LOST
 
 
 def _left(build, spent: float) -> float | None:
@@ -414,14 +418,15 @@ async def _step(build_id: str):
         before = (b.status, b.waiting_kind)
         # Worked out, not stored each tick (spec ruling 11): a build row is written only when its state changes.
         spent = await build_spent(s, b)
-        actor = await _actor(s, b)
+        actor, lost = await _actor(s, b)
         # The acting user is checked while the build works, and whenever a milestone run is at work (waiting
         # included), so a step is never left "answered by the build" when the build cannot answer it.
         acting = b.status in ACTING or _index(b, M_RUNNING) is not None
         if b.status == PAUSED and _index(b, M_RUNNING) is None:
             acting = False
-        if actor is None and acting and b.waiting_kind != W_CREATOR_LOST:
-            set_waiting(b, W_CREATOR_LOST, CREATOR_LOST)
+        # (a build already waiting on its actor takes the new reason when the cause changes)
+        if actor is None and acting and (b.waiting_kind, b.waiting_reason) != (W_CREATOR_LOST, lost):
+            set_waiting(b, W_CREATOR_LOST, lost)
         if b.status == RUNNING and _over_limit(b, spent):
             set_waiting(b, W_LIMIT, LIMIT_REACHED)  # before any approval: nothing is decided past the limit
         if b.status == PLANNING:
@@ -621,4 +626,4 @@ async def _start_final(s, b, actor, fx: Effects, spent: float) -> None:
 
 
 __all__ = ["tick_builds", "drive", "person_reason", "build_spent", "live_spend", "needs_you", "answered_workflows", "review_suggestions",
-           "final_prompt", "lock_key", "CREATOR_LOST", "LIMIT_REACHED"]
+           "final_prompt", "lock_key", "CREATOR_LOST", "AGENTS_LOST", "LIMIT_REACHED"]

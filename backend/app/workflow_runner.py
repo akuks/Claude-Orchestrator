@@ -513,7 +513,8 @@ FINISHED_STATES = ("done", "passed", "failed", "approved", "rejected", "stopped"
 
 def _cancel_words(run, i: int, procs: dict, failed_name: str | None = None) -> bool:
     """Mark a step stopped by a cancel: a gate or approval logs the command it still needed
-    and fails "cancelled" (agent steps are left; their tasks are cancelled). With
+    and fails "cancelled" (agent steps are left, their tasks are cancelled, except one held on the
+    budget, which has no task and fails "cancelled" too). With
     `failed_name` (7b: another branch failed) every kind of step in flight becomes "stopped",
     reason "Stopped because <name> failed.", with one log line. True when marked."""
     st = get_state(run, i)
@@ -521,14 +522,17 @@ def _cancel_words(run, i: int, procs: dict, failed_name: str | None = None) -> b
     if status is None or status in FINISHED_STATES:
         return False
     kind = _kind(run, i)
-    if kind == "agent" and failed_name is None:
-        return False
+    if kind == "agent" and failed_name is None and status != "budget":
+        return False  # its tasks are cancelled; one held on the budget has none, so it is marked here
     if kind != "agent":
         live = procs.get((run.id, i))
         nxt = _next_cmd(run.stages[i], st) if status in GATE_LIVE else None
         cmd = live["cmd"] if live else (nxt[1] if nxt else None)
         if cmd:
             runlog.append(run, f"{_label(run, i)} still needs: {cmd}")
+    # The budget hold's words and flags are stale once the step is stopped.
+    for k in ("fail_reason", "budget_reserve"):
+        st.pop(k, None)
     if failed_name is None:
         st.update(status="failed", reason="cancelled")
     else:
@@ -1499,7 +1503,9 @@ class WorkflowRunner:
                 spent = await _spent(s, run)
                 if not new > spent:
                     raise ValueError(f"the budget must be more than the ${spent:.2f} already spent")
-                if new - spent < BUDGET_MIN:
+                # The hold check's own test (_budget_ok): rounded, so float noise cannot refuse a
+                # raise of exactly $0.01, and a raise it would hold again at once is refused here.
+                if round(new - spent, 6) < BUDGET_MIN:
                     raise ValueError("the new limit must leave at least $0.01 to spend")
                 run.budget_usd = new
                 runlog.append(run, f"Budget raised to ${new:.2f} by {_user_name(user)}")

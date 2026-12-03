@@ -385,6 +385,42 @@ def test_raise_leaving_under_a_cent_refused(no_tick):
     asyncio.run(go())
 
 
+def test_raise_of_exactly_one_cent_accepted(no_tick):
+    """0.11 - 0.10 is 0.00999... in floats; compared in whole cents it is one cent, so it is accepted."""
+    async def go():
+        a = await _agent()
+        rid = await _make_run([stage(a), stage(a, name="Next")], budget=0.1)
+        r = WorkflowRunner(FakeWorker(), 999)
+        await r.start_run(rid)
+        await _set(rid, 0, Status.COMPLETED, cost=0.1)
+        await r._advance(rid)
+        assert (await _run(rid)).status == "paused"
+        await r.raise_budget(rid, 0.11, ANN)
+        run = await _run(rid)
+        assert run.budget_usd == pytest.approx(0.11) and run.status == "running"
+        assert "Budget raised to $0.11 by Ann" in texts(run)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("cost,new", [(0.304, 0.31), (1.0, 1.006)])
+def test_raise_that_the_budget_check_would_hold_again_is_refused(no_tick, cost, new):
+    """Under a cent left after the raise (by the hold check's own test): refused, never accepted then held."""
+    async def go():
+        a = await _agent()
+        rid = await _make_run([stage(a), stage(a, name="Next")], budget=cost)
+        r = WorkflowRunner(FakeWorker(), 999)
+        await r.start_run(rid)
+        await _set(rid, 0, Status.COMPLETED, cost=cost)
+        await r._advance(rid)
+        with pytest.raises(ValueError, match="at least \\$0.01 to spend"):
+            await r.raise_budget(rid, new, ANN)
+        run = await _run(rid)
+        assert run.budget_usd == pytest.approx(cost) and run.status == "paused"
+
+    asyncio.run(go())
+
+
 def test_raise_refused_on_inactive_run(no_tick):
     async def go():
         a = await _agent()
@@ -394,6 +430,27 @@ def test_raise_refused_on_inactive_run(no_tick):
         await r.cancel_run(rid)
         with pytest.raises(ValueError, match="not active"):
             await r.raise_budget(rid, 5.0, ANN)
+
+    asyncio.run(go())
+
+
+def test_cancel_while_held_on_budget_clears_the_budget_reason(no_tick):
+    """A run waiting on its budget, then cancelled: the step shows only the cancel reason."""
+    async def go():
+        a = await _agent()
+        rid = await _make_run([stage(a), stage(a, name="Next")], budget=1.0)
+        r = WorkflowRunner(FakeWorker(), 999)
+        await r.start_run(rid)
+        await _set(rid, 0, Status.COMPLETED, cost=1.0)
+        await r._advance(rid)
+        run = await _run(rid)
+        assert run.status == "paused" and run.stage_state["1"]["status"] == "budget"
+        assert await r.cancel_run(rid)
+        run = await _run(rid)
+        assert run.status == "failed"
+        st = run.stage_state["1"]
+        assert st["status"] == "failed" and st["reason"] == "cancelled"
+        assert "budget_reserve" not in st and "fail_reason" not in st
 
     asyncio.run(go())
 
