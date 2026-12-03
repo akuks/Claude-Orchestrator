@@ -337,9 +337,9 @@ export default function BuildPage({ id, user, projects = [] }) {
           message={`Its current run is paused by ${build.run_hold.by_name}`}
           description={
             <div>
-              <div>Nothing in it is running or spending.</div>
+              <div>{build.status === 'paused' ? 'Resuming the build carries the run on too.' : 'Nothing in it is running or spending.'}</div>
               <Space wrap style={{ marginTop: 10 }}>
-                {canAct && (
+                {canAct && build.status !== 'paused' && (
                   <Button size="small" type="primary" data-testid="resume-run" loading={busy} onClick={() => run(async () => { await api.resumeWorkflowRun(build.run_hold.run_id); return api.getBuild(id) })}>
                     Resume the run
                   </Button>

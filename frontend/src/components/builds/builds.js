@@ -62,7 +62,7 @@ export function banner(build) {
     case 'failed':
       return { tone: 'error', title: 'The plan could not be made', text: 'Planning did not finish. You can ask for the plan again.', actions: ['replan'] }
     case 'paused':
-      return { tone: 'info', title: 'Paused', text: 'No new milestone will start until you resume. A milestone already running carries on.', actions: ['resume'] }
+      return { tone: 'info', title: 'Paused', text: 'No new milestone will start until you resume.', actions: ['resume'] }
     case 'final_ready':
       return { tone: 'warning', title: 'The final review is done', text: 'Read the review below. Accept the project as it is, or add milestones for what is missing.', actions: ['accept', 'add-milestones'] }
     case 'completed':

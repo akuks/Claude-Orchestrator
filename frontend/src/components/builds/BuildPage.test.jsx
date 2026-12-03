@@ -339,13 +339,22 @@ describe('pausing', () => {
   })
   it('a held run shows who paused it, Resume and a link', async () => {
     api.resumeWorkflowRun.mockResolvedValue({})
-    const c = await open(base({ status: 'paused', run_hold: { run_id: 'r1', by_id: 'u2', by_name: 'Ann', at: '2026-12-03T10:00:00' } }))
+    const c = await open(base({ status: 'running', run_hold: { run_id: 'r1', by_id: 'u2', by_name: 'Ann', at: '2026-12-03T10:00:00' } }))
     const note = q(c, 'run-hold-note')
     expect(note.textContent).toContain('Its current run is paused by Ann')
     expect(note.textContent).toContain('Nothing in it is running or spending.')
+    expect(q(c, 'pause-build')).not.toBeNull()
     expect(note.querySelector('a').getAttribute('href')).toBe('#/runs/r1')
     await click(q(c, 'resume-run'))
     expect(api.resumeWorkflowRun).toHaveBeenCalledWith('r1')
+  })
+  it('a paused build with a held run has one Resume, the build one', async () => {
+    const c = await open(base({ status: 'paused', run_hold: { run_id: 'r1', by_id: 'u2', by_name: 'Ann', at: '2026-12-03T10:00:00' } }))
+    expect(c.textContent).not.toContain('carries on.')
+    expect(q(c, 'banner-resume')).not.toBeNull()
+    expect(q(c, 'resume-run')).toBeNull()
+    expect(q(c, 'run-hold-note').textContent).toContain('Resuming the build carries the run on too.')
+    expect(q(c, 'run-hold-note').querySelector('a').getAttribute('href')).toBe('#/runs/r1')
   })
   it('viewers see the note without the button', async () => {
     const c = await open(base({ status: 'paused', run_hold: { run_id: 'r1', by_id: 'u2', by_name: 'Ann', at: '2026-12-03T10:00:00' } }), { projs: viewerProjects })
