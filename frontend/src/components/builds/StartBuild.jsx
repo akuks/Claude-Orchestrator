@@ -18,13 +18,16 @@ export default function StartBuild({ open, projectId, projects = [], onClose, on
   const [flows, setFlows] = useState([])
   const [flowId, setFlowId] = useState(null)
   const [gone, setGone] = useState(false)
+  const [flowsFailed, setFlowsFailed] = useState(false)
 
   const loadFlows = async () => {
     try {
       const rows = await api.listWorkflows()
       setFlows(Array.isArray(rows) ? rows : [])
+      setFlowsFailed(false)
     } catch (_) {
       setFlows([])
+      setFlowsFailed(true)
     }
   }
 
@@ -53,7 +56,7 @@ export default function StartBuild({ open, projectId, projects = [], onClose, on
       message.success('The build has started. First it writes a plan for you to check.')
       onStarted?.(b)
     } catch (e) {
-      if (saved && e.status === 404) {
+      if (saved && e.status === 404 && e.message === 'Workflow not found') {
         // The workflow was deleted after the list was read: ask for another one.
         setGone(true)
         setFlowId(null)
@@ -103,8 +106,12 @@ export default function StartBuild({ open, projectId, projects = [], onClose, on
             ))}
             <Radio.Button value={SAVED} disabled={flows.length === 0}>One of your saved workflows</Radio.Button>
           </Radio.Group>
-          {flows.length === 0 && (
-            <div className="co-bld-muted" style={{ marginTop: 4 }} data-testid="no-saved-workflows">You have no saved workflows yet</div>
+          {flowsFailed ? (
+            <div className="co-bld-muted" style={{ marginTop: 4 }} data-testid="saved-workflows-error">Couldn't load your saved workflows. Try again.</div>
+          ) : (
+            flows.length === 0 && (
+              <div className="co-bld-muted" style={{ marginTop: 4 }} data-testid="no-saved-workflows">You have no saved workflows yet</div>
+            )
           )}
           <div className="co-bld-muted" style={{ marginTop: 4 }} data-testid="template-hint">{saved ? SAVED_HINT : TEMPLATE_OPTIONS.find((o) => o.value === template)?.hint}</div>
         </Form.Item>

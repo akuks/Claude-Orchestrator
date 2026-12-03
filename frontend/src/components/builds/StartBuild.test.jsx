@@ -151,6 +151,38 @@ describe('Build with one of your saved workflows', () => {
   })
 })
 
+describe('saved workflow errors', () => {
+  const flows = [{ id: 'wf-mine-1', name: 'My careful flow', description: null }]
+
+  it('a failed list says so in plain words, not that there are none', async () => {
+    api.listWorkflows.mockRejectedValue(new Error('Internal Server Error'))
+    view = await render(<StartBuild open projectId="p1" onClose={() => {}} onStarted={() => {}} />)
+    await act(async () => {})
+    expect(q('saved-workflows-error').textContent).toBe("Couldn't load your saved workflows. Try again.")
+    expect(q('no-saved-workflows')).toBeNull()
+    expect(q('build-template').querySelector('input[value="saved"]').disabled).toBe(true)
+  })
+
+  it('another 404 (not the workflow) shows the normal error', async () => {
+    api.listWorkflows.mockResolvedValue(flows)
+    api.startBuild.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }))
+    view = await render(<StartBuild open projectId="p1" onClose={() => {}} onStarted={() => {}} />)
+    await act(async () => {})
+    await typeInto(q('build-title-input'), 'Booking site')
+    await typeInto(q('build-goal'), 'A site to book rooms')
+    await click(q('build-template').querySelector('input[value="saved"]'))
+    const sel = q('build-workflow').closest('.ant-select').querySelector('.ant-select-selector')
+    await act(async () => sel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    const opt = document.body.querySelector('.ant-select-item-option')
+    await act(async () => opt.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+    await act(async () => new Promise((r) => setTimeout(r, 400)))
+    await click(q('build-start'))
+    expect(q('workflow-gone')).toBeNull()
+    expect(document.body.textContent).toContain('Not found')
+    expect(q('build-start').disabled).toBe(false)
+  })
+})
+
 describe('project Builds tab', () => {
   it('lists builds with their state and links to the build page', async () => {
     api.listBuilds.mockResolvedValue([{ id: 'b1', title: 'Booking site', status: 'waiting', spent_usd: 2.5, milestones: [{ status: 'done' }, { status: 'pending' }] }])
