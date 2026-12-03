@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import _alembic_cfg, _baseline_metadata, run_migrations
 
-HEAD = "0027"  # the latest revision
+HEAD = "0028"  # the latest revision
 
 
 def _tables(db) -> set[str]:
@@ -1093,3 +1093,39 @@ def test_migration_0027_upgrade_downgrade(scratch_url):
                 sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
 
     assert _inspect(url, check_down) == ("old", "0026")
+
+
+def test_migration_0028_upgrade_downgrade(scratch_url):
+    from alembic import command
+
+    url = scratch_url
+    command.upgrade(_alembic_cfg(url), "0027")
+
+    def old_rows(sc, insp):  # a run from before 0028
+        sc.exec_driver_sql(
+            "INSERT INTO workflow_runs (id, workflow_id, name, input, status, current_stage, stages, project_ids,"
+            " created_at, updated_at) VALUES ('r28', 'w28', 'old', '', 'running', 0, '[]', '[]', CURRENT_TIMESTAMP,"
+            " CURRENT_TIMESTAMP)")
+
+    _inspect(url, old_rows)
+    command.upgrade(_alembic_cfg(url), "0028")
+
+    def check(sc, insp):
+        cols = {c["name"]: c for c in insp.get_columns("workflow_runs")}
+        assert {"held_by_id", "held_by_name", "held_at"} <= set(cols)
+        for name in ("held_by_id", "held_by_name", "held_at"):
+            assert cols[name]["nullable"], name
+        row = sc.exec_driver_sql("SELECT held_by_id, held_by_name, held_at FROM workflow_runs WHERE id='r28'").one()
+        return (tuple(row), sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
+
+    assert _inspect(url, check) == ((None, None, None), "0028")
+    command.upgrade(_alembic_cfg(url), "0028")  # again: nothing to do
+    command.downgrade(_alembic_cfg(url), "0027")
+
+    def check_down(sc, insp):
+        names = {c["name"] for c in insp.get_columns("workflow_runs")}
+        assert not ({"held_by_id", "held_by_name", "held_at"} & names)
+        return (sc.exec_driver_sql("SELECT name FROM workflow_runs WHERE id='r28'").scalar(),
+                sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
+
+    assert _inspect(url, check_down) == ("old", "0027")

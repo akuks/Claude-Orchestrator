@@ -8,8 +8,9 @@ class Status:
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    PAUSED = "paused"  # held with its run; neither active nor terminal
 
-    ALL = {QUEUED, RUNNING, AWAITING_APPROVAL, COMPLETED, FAILED, CANCELLED}
+    ALL = {QUEUED, RUNNING, AWAITING_APPROVAL, COMPLETED, FAILED, CANCELLED, PAUSED}
     TERMINAL = {COMPLETED, FAILED, CANCELLED}
     ACTIVE = {QUEUED, RUNNING, AWAITING_APPROVAL}
 

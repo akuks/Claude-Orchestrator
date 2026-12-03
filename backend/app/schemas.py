@@ -693,6 +693,9 @@ class WorkflowRunSummaryOut(BaseModel):
     project_ids: list[str] = []
     budget_usd: Optional[float] = None
     created_by: Optional[str] = None  # who started the run (run page header)
+    held_by_id: Optional[str] = None
+    held_by_name: Optional[str] = None
+    held_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 

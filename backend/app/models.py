@@ -892,6 +892,10 @@ class WorkflowRun(Base):
     stage_state: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     # Run log: [{"at": iso, "text": str}], newest 200 (see gates/runlog.py).
     log: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # Hold: set while a person has paused the run (who and when); NULL when not held.
+    held_by_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    held_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
