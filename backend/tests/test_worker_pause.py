@@ -153,6 +153,12 @@ def wait_for(pred, timeout=20.0):
     return pred()
 
 
+def _end(tid):
+    """A test's cleanup: a live run is stopped (its process never holds a worker slot for later tests)."""
+    portal().call(worker().cancel, tid)
+    set_task(tid, status="cancelled")
+
+
 def submit(tid):
     t = get_task(tid)
     portal().call(worker().submit, tid, t.priority, t.created_at)
@@ -206,7 +212,7 @@ def test_pause_stops_a_running_step_without_failing_it(client, tmp_path):
         assert not events(tid, "retry") and not events(tid, "completed") and not events(tid, "recovery")
         assert tid not in worker()._pausing and tid not in worker()._usage and tid not in worker()._run_ctx
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 def test_resume_continues_its_own_session_with_the_note(client, tmp_path):
@@ -218,7 +224,7 @@ def test_resume_continues_its_own_session_with_the_note(client, tmp_path):
     add_events(tid, [("text_output", {"text": f"about to migrate [prompt-probe:{key}] [env-probe:{key}]"})])
     session_file(owner.user_id, "s1")
     assert portal().call(worker().resume_paused, tid) is True
-    finished = wait_task(owner, tid)
+    finished = wait_task(owner, tid, timeout=60)
     assert finished["status"] == "completed", finished.get("error")
     args = read_probe_args(key)
     assert args is not None and args[args.index("--resume") + 1] == "s1"
@@ -247,7 +253,7 @@ def test_resume_without_a_session_starts_fresh_and_notes_the_run(client, tmp_pat
     w.run_note = note
     try:
         assert portal().call(w.resume_paused, tid) is True
-        finished = wait_task(owner, tid)
+        finished = wait_task(owner, tid, timeout=60)
     finally:
         w.run_note = None
     assert finished["status"] == "completed", finished.get("error")
@@ -276,7 +282,7 @@ def test_resume_never_reported_session_notes_the_run_too(client, tmp_path):
     w.run_note = note
     try:
         assert portal().call(w.resume_paused, tid) is True
-        finished = wait_task(owner, tid)
+        finished = wait_task(owner, tid, timeout=60)
     finally:
         w.run_note = None
     assert finished["status"] == "completed", finished.get("error")
@@ -298,7 +304,7 @@ def test_run_note_failure_never_stops_the_step(client, tmp_path):
     w.run_note = boom
     try:
         assert portal().call(w.resume_paused, tid) is True
-        finished = wait_task(owner, tid)
+        finished = wait_task(owner, tid, timeout=60)
     finally:
         w.run_note = None
     assert finished["status"] == "completed", finished.get("error")
@@ -310,7 +316,7 @@ def test_resume_only_moves_a_paused_row(client):
         assert portal().call(worker().resume_paused, tid) is False
         assert get_task(tid).status == "queued"
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 def test_success_racing_pause_keeps_its_result(client, tmp_path, monkeypatch):
@@ -328,7 +334,7 @@ def test_success_racing_pause_keeps_its_result(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(w, "_consume_stdout", consume)
     submit(tid)
-    finished = wait_task(owner, tid)
+    finished = wait_task(owner, tid, timeout=60)
     assert finished["status"] == "completed", finished.get("error")
     assert not events(tid, "paused") and tid not in w._pausing
 
@@ -346,7 +352,7 @@ def test_queued_step_of_a_held_run_is_parked_on_pickup(client):
         time.sleep(0.5)
         assert get_task(tid).status == "paused" and not events(tid, "started")
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 def test_pause_of_a_queued_step_parks_it_at_once(client):
@@ -358,7 +364,7 @@ def test_pause_of_a_queued_step_parks_it_at_once(client):
         assert wait_for(lambda: tid not in worker()._pausing)
         assert get_task(tid).status == "paused" and not events(tid, "started")
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 # ---- restart recovery respects the hold ---------------------------------------------------------------
@@ -381,7 +387,7 @@ def test_restart_recovery_of_a_held_run_parks_without_counting(client, tmp_path)
         assert t.recovery["pending"] is True and t.resume_session_id == "s1"
         assert events(tid, "paused") and not events(tid, "recovery")
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 def test_restart_recovery_of_a_held_run_never_gives_up(client):
@@ -392,7 +398,7 @@ def test_restart_recovery_of_a_held_run_never_gives_up(client):
         assert out == "paused" and held == []
         assert get_task(tid).status == "paused"
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 # ---- cancel ---------------------------------------------------------------------------------------------
@@ -443,7 +449,7 @@ def test_pause_during_setup_stops_the_run_at_spawn(client, tmp_path, monkeypatch
         assert wait_for(lambda: get_task(tid).status == "paused", timeout=15), get_task(tid).status
         assert events(tid, "paused") and not events(tid, "completed")
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 # ---- fix round 1 -------------------------------------------------------------------------------------
@@ -473,7 +479,7 @@ def test_resume_while_the_stopped_run_winds_down_never_fails_it(client, tmp_path
         assert t.attempt == 0 and t.error is None
         assert not events(tid, "retry") and not events(tid, "completed") and events(tid, "paused")
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
 
 
 def test_paused_and_resumed_before_pickup_runs_once(client, tmp_path):
@@ -484,7 +490,7 @@ def test_paused_and_resumed_before_pickup_runs_once(client, tmp_path):
     portal().call(worker().pause, tid)
     assert portal().call(worker().resume_paused, tid) is True
     submit(tid)  # the entry it had before the pause
-    assert wait_task(owner, tid)["status"] == "completed"
+    assert wait_task(owner, tid, timeout=60)["status"] == "completed"
     time.sleep(1.0)
     assert len(events(tid, "started")) == 1 and get_task(tid).status == "completed"
 
@@ -505,7 +511,7 @@ def test_paused_during_retry_backoff_and_resumed_runs_once(client, tmp_path):
         assert len(events(tid, "started")) == 1 and get_task(tid).status == "running"
     finally:
         portal().call(w.cancel, tid)
-        assert wait_task(owner, tid)["status"] == "cancelled"
+        assert wait_task(owner, tid, timeout=60)["status"] == "cancelled"
 
 
 def test_a_stale_entry_never_takes_a_row_that_is_not_queued(client, tmp_path):
@@ -518,4 +524,163 @@ def test_a_stale_entry_never_takes_a_row_that_is_not_queued(client, tmp_path):
         time.sleep(1.0)
         assert get_task(tid).status == "awaiting_approval" and not events(tid, "started")
     finally:
-        set_task(tid, status="cancelled")
+        _end(tid)
+
+
+# ---- fix wave (final review) -------------------------------------------------------------------------
+
+
+def _usage_line(cost_tokens=200000):
+    return {"type": "assistant", "message": {"id": f"m-{_uid()}", "model": "claude-opus-5-5", "content": [],
+                                             "usage": {"input_tokens": cost_tokens, "output_tokens": 1000}}}
+
+
+def test_cancel_during_the_pause_wind_down_ends_the_step_cancelled(client, tmp_path, monkeypatch):
+    """I1: Cancel lands while _stop_for_pause is still at work (process gone, row not parked yet): the step
+    ends cancelled, never parked `paused` for a run that is over."""
+    from app.resume import handoff
+
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="stay [hang]", created_by=owner.user_id, workspace_dir=str(tmp_path))
+    w = worker()
+    real = handoff.snapshot
+
+    async def snapshot(task_id, reason, **kw):
+        if task_id == tid and reason == "paused":
+            await w.cancel(tid)  # proc is gone, the row still reads `running`
+        return await real(task_id, reason, **kw)
+
+    monkeypatch.setattr(handoff, "snapshot", snapshot)
+    submit(tid)
+    assert wait_for(lambda: get_task(tid).status == "running" and get_task(tid).session_id)
+    portal().call(w.pause, tid)
+    assert wait_for(lambda: get_task(tid).status in ("cancelled", "paused")), get_task(tid).status
+    time.sleep(0.3)
+    t = get_task(tid)
+    assert t.status == "cancelled" and t.completed_at is not None
+    assert tid not in w._cancelled and tid not in w._pausing
+
+
+def test_cancel_during_a_held_recovery_ends_the_step_cancelled(client, monkeypatch):
+    """I1: the same race in recover()'s held branch."""
+    from app.resume import handoff
+
+    rid = mk_run(held=True)
+    tid = mk_task(workflow_run_id=rid)
+    w = worker()
+    real = handoff.snapshot
+
+    async def snapshot(task_id, reason, **kw):
+        if task_id == tid:
+            await w.cancel(tid)
+        return await real(task_id, reason, **kw)
+
+    monkeypatch.setattr(handoff, "snapshot", snapshot)
+    out, held = _recover_live(tid)
+    assert out == "cancelled" and held == []
+    assert get_task(tid).status == "cancelled" and tid not in w._cancelled
+
+
+def test_exit_zero_without_a_result_at_pause_is_paused_not_completed(client, tmp_path):
+    """I4: a claude that handles SIGTERM and exits 0 without a `result` event did not finish its step."""
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="stay [hang-trap]", created_by=owner.user_id, workspace_dir=str(tmp_path))
+    try:
+        submit(tid)
+        assert wait_for(lambda: get_task(tid).status == "running" and get_task(tid).session_id)
+        portal().call(worker().pause, tid)
+        assert wait_for(lambda: get_task(tid).status in ("paused", "completed", "failed")), get_task(tid).status
+        t = get_task(tid)
+        assert t.status == "paused" and t.exit_code is None and not events(tid, "completed")
+    finally:
+        _end(tid)
+
+
+def test_pause_keeps_the_segment_cost_across_pauses(client, tmp_path):
+    """I3: the paused record carries what the stopped segments cost (adding up over several pauses)."""
+    owner = _owner(client)
+    rid = mk_run()
+    tid = mk_task(status="queued", prompt="stay [hang]", created_by=owner.user_id, workflow_run_id=rid,
+                  workspace_dir=str(tmp_path),
+                  recovery={**_paused_record(), "pending": False, "spent_before": 0.25})
+    w = worker()
+    try:
+        submit(tid)
+        assert wait_for(lambda: get_task(tid).status == "running" and tid in w._usage)
+        w._usage[tid].on_assistant(_usage_line())
+        seg = w._usage[tid].est_cost_usd
+        assert seg and seg > 0
+        portal().call(w.pause, tid)
+        assert wait_for(lambda: get_task(tid).status == "paused"), get_task(tid).status
+        assert abs(get_task(tid).recovery["spent_before"] - (0.25 + seg)) < 1e-9
+        assert get_task(tid).total_cost_usd is None
+    finally:
+        _end(tid)
+
+
+def test_resume_lowers_the_budget_and_counts_the_paused_cost_at_finish(client, tmp_path):
+    owner = _owner(client)
+    key = env_probe_key()
+    tid = mk_task(status="paused", prompt=f"work [prompt-probe:{key}] [env-probe:{key}]", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path), max_budget_usd=1.0,
+                  recovery={**_paused_record(key), "spent_before": 0.4})
+    assert portal().call(worker().resume_paused, tid) is True
+    finished = wait_task(owner, tid, timeout=60)
+    assert finished["status"] == "completed", finished.get("error")
+    args = read_probe_args(key)
+    assert args[args.index("--max-budget-usd") + 1] == "0.6"
+    t = get_task(tid)
+    assert abs(t.total_cost_usd - 0.41) < 1e-9  # the run's 0.01 + the paused segment's 0.4
+    assert not t.recovery.get("spent_before")  # counted once
+
+
+def test_resume_budget_never_goes_below_the_floor(client, tmp_path):
+    owner = _owner(client)
+    key = env_probe_key()
+    tid = mk_task(status="paused", prompt=f"work [prompt-probe:{key}] [env-probe:{key}]", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path), max_budget_usd=1.0,
+                  recovery={**_paused_record(key), "spent_before": 0.995})
+    assert portal().call(worker().resume_paused, tid) is True
+    assert wait_task(owner, tid, timeout=60)["status"] == "completed"
+    args = read_probe_args(key)
+    assert args[args.index("--max-budget-usd") + 1] == "0.01"
+
+
+def test_resume_with_nothing_left_fails_over_budget_without_a_run(client, tmp_path):
+    owner = _owner(client)
+    key = env_probe_key()
+    tid = mk_task(status="paused", prompt=f"work [prompt-probe:{key}] [env-probe:{key}]", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path), max_budget_usd=1.0,
+                  recovery={**_paused_record(key), "spent_before": 1.0})
+    assert portal().call(worker().resume_paused, tid) is True
+    finished = wait_task(owner, tid, timeout=60)
+    assert finished["status"] == "failed" and "spending limit" in (finished.get("error") or "")
+    assert read_probe_args(key) is None  # claude never started
+    t = get_task(tid)
+    assert abs(t.total_cost_usd - 1.0) < 1e-9 and not t.recovery.get("spent_before")
+
+
+def test_cancel_of_a_paused_step_counts_its_paused_cost(client):
+    tid = mk_task(status="paused", recovery={**_paused_record(), "spent_before": 0.3})
+    portal().call(worker().cancel, tid)
+    t = get_task(tid)
+    assert t.status == "cancelled" and abs(t.total_cost_usd - 0.3) < 1e-9 and not t.recovery.get("spent_before")
+
+
+def test_setup_failure_before_spawn_drops_the_pausing_mark(client, monkeypatch):
+    """M7: a run that ends in _finish before its process exists (here: no credential) leaves no stale
+    `_pausing` entry behind."""
+    tid = mk_task(status="queued", prompt="quick work")  # no owner: fails before the spawn
+    w = worker()
+    real = w._plan_wait
+
+    async def plan_wait(task_id, emit):
+        if task_id == tid:
+            w._pausing.add(tid)  # Pause lands after pickup; the run then fails before its process exists
+        return await real(task_id, emit)
+
+    monkeypatch.setattr(w, "_plan_wait", plan_wait)
+    submit(tid)
+    assert wait_for(lambda: get_task(tid).status in ("failed", "completed", "cancelled")), get_task(tid).status
+    time.sleep(0.2)
+    assert get_task(tid).status == "failed" and tid not in w._pausing

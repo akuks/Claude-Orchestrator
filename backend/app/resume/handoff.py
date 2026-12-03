@@ -62,7 +62,7 @@ RUNNING_MAX = 10
 SOURCES_MAX = 5
 HANDOFF_FILE = "handoff.md"
 # snapshots of a run: only they move the outside-commit base (a Refresh or notes save by a person never does)
-RUN_REASONS = ("run ended", "cut off", "working", "recovered")
+RUN_REASONS = ("run ended", "cut off", "working", "recovered", "paused")
 
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 _HELPER_TOOLS = {"Agent", "Task"}
