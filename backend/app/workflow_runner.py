@@ -1503,9 +1503,9 @@ class WorkflowRunner:
                 spent = await _spent(s, run)
                 if not new > spent:
                     raise ValueError(f"the budget must be more than the ${spent:.2f} already spent")
-                # In whole cents (each amount rounded to 2 decimals first), so float noise
-                # cannot refuse a raise of exactly $0.01.
-                if round(new * 100) - round(spent * 100) < 1:
+                # The hold check's own test (_budget_ok): rounded, so float noise cannot refuse a
+                # raise of exactly $0.01, and a raise it would hold again at once is refused here.
+                if round(new - spent, 6) < BUDGET_MIN:
                     raise ValueError("the new limit must leave at least $0.01 to spend")
                 run.budget_usd = new
                 runlog.append(run, f"Budget raised to ${new:.2f} by {_user_name(user)}")

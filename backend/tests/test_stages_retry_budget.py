@@ -403,6 +403,24 @@ def test_raise_of_exactly_one_cent_accepted(no_tick):
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("cost,new", [(0.304, 0.31), (1.0, 1.006)])
+def test_raise_that_the_budget_check_would_hold_again_is_refused(no_tick, cost, new):
+    """Under a cent left after the raise (by the hold check's own test): refused, never accepted then held."""
+    async def go():
+        a = await _agent()
+        rid = await _make_run([stage(a), stage(a, name="Next")], budget=cost)
+        r = WorkflowRunner(FakeWorker(), 999)
+        await r.start_run(rid)
+        await _set(rid, 0, Status.COMPLETED, cost=cost)
+        await r._advance(rid)
+        with pytest.raises(ValueError, match="at least \\$0.01 to spend"):
+            await r.raise_budget(rid, new, ANN)
+        run = await _run(rid)
+        assert run.budget_usd == pytest.approx(cost) and run.status == "paused"
+
+    asyncio.run(go())
+
+
 def test_raise_refused_on_inactive_run(no_tick):
     async def go():
         a = await _agent()
