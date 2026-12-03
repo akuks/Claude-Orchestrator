@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.database import SessionLocal
-from app.models import Agent, ProjectBuild
+from app.models import Agent, ProjectBuild, WorkflowRun
 from conftest import login_as
 
 STALE = "changed by someone else — reload"
@@ -304,13 +304,121 @@ def _approved(w):
     return w["c"].post(f"/builds/{b['id']}/approve-plan", json={"version": b["version"]}).json()
 
 
-def test_pause_resume(world):
+class _Worker:
+    async def submit(self, tid, prio, created):
+        pass
+
+    async def cancel(self, tid):
+        pass
+
+    async def pause(self, tid):
+        pass
+
+    async def resume_paused(self, tid):
+        return False
+
+
+@pytest.fixture()
+def run_at_work(client, monkeypatch):
+    """Builds' runs are served by a runner with a do-nothing worker; the app's own runner never ticks them.
+    Returns put(build) -> run id: the build's first milestone is running with a run waiting at an approval step."""
+    from app.main import app
+    from app.workflow_runner import WorkflowRunner
+
+    async def _no_tick():
+        return None
+
+    monkeypatch.setattr(app.state.workflow_runner, "_tick", _no_tick)
+    monkeypatch.setitem(app.state._state, "workflow_runner", WorkflowRunner(_Worker(), 999))
+    made = []
+
+    def put(b, **fields):
+        async def go():
+            async with SessionLocal() as s:
+                run = WorkflowRun(workflow_id="w", name="bld", input="x", project_ids=[], status="paused",
+                                  current_stage=0, stage_state={"0": {"status": "waiting_approval"}},
+                                  stages=[{"name": "Approve", "kind": "approval", "message": "ok?", "before": []}])
+                s.add(run)
+                await s.commit()
+                return run.id
+
+        rid = _run(go())
+        made.append(rid)
+        ms = b["milestones"]
+        ms[0] = {**ms[0], "status": "running", "run_id": rid}
+        _set(b["id"], milestones=ms, current=0, **fields)
+        return rid
+
+    yield put
+
+    async def end():
+        async with SessionLocal() as s:
+            for rid in made:
+                (await s.get(WorkflowRun, rid)).status = "failed"
+            await s.commit()
+
+    _run(end())
+
+
+def _run_row(rid) -> WorkflowRun:
+    async def go():
+        async with SessionLocal() as s:
+            return await s.get(WorkflowRun, rid)
+
+    return _run(go())
+
+
+def test_pause_resume(world, run_at_work):
     w = world
     b = _approved(w)
-    assert w["other"].post(f"/builds/{b['id']}/pause").json()["status"] == "paused"
+    rid = run_at_work(b)
+    got = w["other"].post(f"/builds/{b['id']}/pause").json()
+    assert got["status"] == "paused"
+    run = _run_row(rid)
+    assert run.held_by_id == w["other"].user_id and run.held_by_name and run.held_at is not None
+    assert got["run_hold"]["run_id"] == rid and got["run_hold"]["by_id"] == w["other"].user_id
+    assert got["run_hold"]["by_name"] == run.held_by_name and got["run_hold"]["at"]
     assert w["other"].post(f"/builds/{b['id']}/pause").status_code == 409
-    assert w["c"].post(f"/builds/{b['id']}/resume").json()["status"] == "running"
+    got = w["c"].post(f"/builds/{b['id']}/resume").json()
+    assert got["status"] == "running" and got["run_hold"] is None
+    assert _run_row(rid).held_at is None
     assert w["c"].post(f"/builds/{b['id']}/resume").status_code == 409
+
+
+def test_pause_resume_without_a_run_at_work(world):
+    w = world
+    b = _approved(w)
+    got = w["other"].post(f"/builds/{b['id']}/pause").json()
+    assert got["status"] == "paused" and got["run_hold"] is None
+    assert w["c"].post(f"/builds/{b['id']}/resume").json()["status"] == "running"
+
+
+def test_resume_build_clears_a_hold_someone_else_set(world, run_at_work):
+    w = world
+    b = _approved(w)
+    rid = run_at_work(b)
+    assert w["admin"].post(f"/workflows/runs/{rid}/pause").status_code == 200
+    got = w["c"].get(f"/builds/{b['id']}").json()
+    assert got["status"] == "running"  # pausing the run directly never changes the build's status
+    held = _run_row(rid)
+    assert got["run_hold"] == {"run_id": rid, "by_id": held.held_by_id, "by_name": held.held_by_name,
+                               "at": held.held_at.isoformat()}
+    assert w["c"].post(f"/builds/{b['id']}/pause").json()["status"] == "paused"
+    assert _run_row(rid).held_by_id == held.held_by_id  # the hold stays the first person's
+    got = w["c"].post(f"/builds/{b['id']}/resume").json()
+    assert got["status"] == "running" and got["run_hold"] is None and _run_row(rid).held_at is None
+
+
+def test_pausing_a_waiting_build_is_refused_but_its_run_can_be_paused(world, run_at_work):
+    w = world
+    b = _approved(w)
+    rid = run_at_work(b, status="waiting", waiting_kind="limit", waiting_reason="The spending limit is reached",
+                      resume_status="running")
+    assert w["c"].post(f"/builds/{b['id']}/pause").status_code == 409
+    assert _run_row(rid).held_at is None
+    assert w["admin"].post(f"/workflows/runs/{rid}/pause").status_code == 200
+    got = w["c"].get(f"/builds/{b['id']}").json()
+    assert got["status"] == "waiting" and got["run_hold"]["run_id"] == rid
 
 
 def test_continue_after_a_milestone(world):

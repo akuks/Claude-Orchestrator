@@ -78,21 +78,26 @@ def _invalid(detail: str) -> BuildError:
 @dataclass
 class Effects:
     """What to do after the commit: tasks to hand to the worker (id, priority, created_at, status), workflow runs to
-    cancel, tasks to cancel."""
+    cancel, tasks to cancel, workflow runs to pause / resume as a person ((run id, user))."""
 
     submit: list = field(default_factory=list)
     cancel_runs: list = field(default_factory=list)
     cancel_tasks: list = field(default_factory=list)
+    pause_runs: list[tuple[str, object]] = field(default_factory=list)
+    resume_runs: list[tuple[str, object]] = field(default_factory=list)
 
     def __iadd__(self, other: "Effects") -> "Effects":
         self.submit += other.submit
         self.cancel_runs += other.cancel_runs
         self.cancel_tasks += other.cancel_tasks
+        self.pause_runs += other.pause_runs
+        self.resume_runs += other.resume_runs
         return self
 
 
 async def apply_effects(fx: "Effects | None", worker, runner) -> None:
-    """After the commit: submit new tasks (never one awaiting a person's approval), cancel runs and tasks."""
+    """After the commit: submit new tasks (never one awaiting a person's approval), cancel runs and tasks, pause and
+    resume runs (a run already paused, not paused or finished meanwhile is left as it is)."""
     if not fx:
         return
     for tid, prio, created, status in fx.submit:
@@ -108,6 +113,16 @@ async def apply_effects(fx: "Effects | None", worker, runner) -> None:
             await worker.cancel(tid)
         except Exception:  # noqa: BLE001
             log.warning("build: cancelling task %s failed", tid, exc_info=True)
+    for rid, user in fx.pause_runs:
+        try:
+            await runner.pause_run(rid, user)
+        except (ValueError, LookupError) as e:
+            log.info("build: run %s not paused: %s", rid, e)
+    for rid, user in fx.resume_runs:
+        try:
+            await runner.resume_run(rid, user)
+        except (ValueError, LookupError) as e:
+            log.info("build: run %s not resumed: %s", rid, e)
 
 
 # ---- small helpers -----------------------------------------------------------
@@ -454,21 +469,38 @@ async def edit_build(s, build, user, version, *, title=_UNSET, stop_mode=_UNSET,
     return Effects()
 
 
+def _running_run_id(build) -> str | None:
+    """The run of the milestone at work, if any."""
+    for m in build.milestones or []:
+        if m.get("status") == M_RUNNING and m.get("run_id"):
+            return m["run_id"]
+    return None
+
+
 async def pause(s, build, user) -> Effects:
-    """No new milestone starts; the current run keeps going."""
+    """No new milestone starts and the current run is paused."""
     _need(build, RUNNING, what="be paused")
     build.status = PAUSED
     add_log(build, f"Paused by {user_name(user)}")
     await s.flush()
-    return Effects()
+    fx = Effects()
+    rid = _running_run_id(build)
+    if rid:
+        fx.pause_runs.append((rid, user))
+    return fx
 
 
 async def resume(s, build, user) -> Effects:
+    """The build carries on and the hold on its current run is cleared, whoever set it."""
     _need(build, PAUSED, what="be resumed")
     build.status = RUNNING
     add_log(build, f"Resumed by {user_name(user)}")
     await s.flush()
-    return Effects()
+    fx = Effects()
+    rid = _running_run_id(build)
+    if rid:
+        fx.resume_runs.append((rid, user))
+    return fx
 
 
 async def cancel(s, build, user) -> Effects:

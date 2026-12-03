@@ -83,6 +83,7 @@ async def _out(s, p, build: ProjectBuild, role: str | None = None, full: bool = 
         out["agents"] = await svc.build_agents(s, build)
         out["workflow_id"] = await svc.hidden_workflow_id(s, build)
         out["needs_you"] = await driver.needs_you(s, build)
+        out["run_hold"] = await driver.run_hold(s, build)
         out["final_review"] = await _final_review(s, build)
     return out
 
