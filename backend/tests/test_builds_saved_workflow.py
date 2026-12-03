@@ -463,6 +463,29 @@ def test_the_actor_losing_the_builds_own_project_keeps_the_creator_lost_words(cl
     asyncio.run(go())
 
 
+def test_a_build_waiting_on_the_actor_takes_the_new_reason_when_the_cause_changes(client):
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        w = await _saved(ann)
+        bid = await _to_running(r, pid, ann, w["wf"])
+        await driver.tick_builds(r)
+        assert len(await _runs(bid)) == 1  # a milestone at work: the actor is checked while waiting too
+        await _drop_member(w["other"], ann)
+        await driver.tick_builds(r)
+        b = await _b(bid)
+        assert b.waiting_kind == "creator_lost" and b.waiting_reason == AGENTS_LOST
+        await _drop_member(pid, ann)
+        await driver.tick_builds(r)
+        b = await _b(bid)
+        assert b.waiting_kind == "creator_lost" and b.waiting_reason == driver.CREATOR_LOST
+        await driver.tick_builds(r)  # the same cause: no new log line
+        texts = [e["text"] for e in (await _b(bid)).log]
+        assert texts.count(f"Waiting: {driver.CREATOR_LOST}") == 1 and texts.count(f"Waiting: {AGENTS_LOST}") == 1
+
+    asyncio.run(go())
+
+
 def test_the_per_tick_access_check_selects_only_the_pinned_agents(client):
     """Every agent of a pinned copy is named by id: the check reads those agents, never every agent that has a
     project."""

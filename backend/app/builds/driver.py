@@ -424,7 +424,8 @@ async def _step(build_id: str):
         acting = b.status in ACTING or _index(b, M_RUNNING) is not None
         if b.status == PAUSED and _index(b, M_RUNNING) is None:
             acting = False
-        if actor is None and acting and b.waiting_kind != W_CREATOR_LOST:
+        # (a build already waiting on its actor takes the new reason when the cause changes)
+        if actor is None and acting and (b.waiting_kind, b.waiting_reason) != (W_CREATOR_LOST, lost):
             set_waiting(b, W_CREATOR_LOST, lost)
         if b.status == RUNNING and _over_limit(b, spent):
             set_waiting(b, W_LIMIT, LIMIT_REACHED)  # before any approval: nothing is decided past the limit
