@@ -28,7 +28,6 @@ From project builds (PR #41):
 
 Workflow runs and checks:
 - [ ] Side-by-side agents in one step can together go over the spending limit (5c).
-- [ ] A cancelled step that had been paused and resumed shows only its last part's cost on its usage row (the step total is right).
 - [ ] An exported fix-it agent is saved as an id, so importing on another server fails (5c).
 - [ ] `{{prev}}` and `{{stageN.name}}` can carry check summaries across projects (5a, 5c).
 - [ ] Retry can race with stopping the other branches (7b); two agents in one project share the folder (7b).

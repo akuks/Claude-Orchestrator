@@ -859,6 +859,76 @@ def test_cancel_of_a_paused_step_counts_its_paused_cost(client):
     assert t.status == "cancelled" and abs(t.total_cost_usd - 0.3) < 1e-9 and not t.recovery.get("spent_before")
 
 
+def _seed_usage_row(tid, est):
+    from app.models import TaskUsage
+
+    async def go():
+        async with SessionLocal() as s:
+            s.add(TaskUsage(task_id=tid, root_id=tid, est_cost_usd=est, bands=[]))
+            await s.commit()
+
+    run(go())
+
+
+def test_cancel_of_a_paused_step_puts_its_paused_cost_on_the_usage_row(client):
+    """Backlog E: the row holds the last segment's estimate (0.1, already inside spent_before 0.3); cancelled,
+    the row is the step's total, counted once."""
+    tid = mk_task(status="paused", recovery={**_paused_record(), "spent_before": 0.3})
+    _seed_usage_row(tid, 0.1)
+    portal().call(worker().cancel, tid)
+    t, row = get_task(tid), usage_row(tid)
+    assert t.status == "cancelled" and abs(t.total_cost_usd - 0.3) < 1e-9
+    assert abs(row.est_cost_usd - 0.3) < 1e-9
+
+
+def test_cancel_of_a_resumed_step_still_queued_puts_its_paused_cost_on_the_usage_row(client):
+    """Backlog E: resumed (queued again, spent_before kept), then cancelled before it runs."""
+    tid = mk_task(status="queued", prompt="stay [hang]",
+                  recovery={**_paused_record(), "paused": False, "spent_before": 0.3})
+    _seed_usage_row(tid, 0.1)
+    w = worker()
+
+    async def go():
+        w._cancelled.add(tid)
+        async with SessionLocal() as s:
+            await w._end_cancelled_queued(s, await s.get(Task, tid))
+
+    portal().call(go)
+    t, row = get_task(tid), usage_row(tid)
+    assert t.status == "cancelled" and abs(t.total_cost_usd - 0.3) < 1e-9
+    assert abs(row.est_cost_usd - 0.3) < 1e-9 and not t.recovery.get("spent_before")
+
+
+def test_cancel_during_the_pause_wind_down_puts_every_segment_on_the_usage_row(client, tmp_path, monkeypatch):
+    """Backlog E: the cancelled branch of _stop_for_pause: the row is the earlier segments (0.25) plus the one
+    just stopped, the same as the step's total."""
+    from app.resume import handoff
+
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="stay [hang]", created_by=owner.user_id, workspace_dir=str(tmp_path),
+                  recovery={**_paused_record(), "pending": False, "spent_before": 0.25})
+    w = worker()
+    real = handoff.snapshot
+
+    async def snapshot(task_id, reason, **kw):
+        if task_id == tid and reason == "paused":
+            await w.cancel(tid)
+        return await real(task_id, reason, **kw)
+
+    monkeypatch.setattr(handoff, "snapshot", snapshot)
+    submit(tid)
+    assert wait_for(lambda: get_task(tid).status == "running" and tid in w._usage)
+    w._usage[tid].on_assistant(_usage_line())
+    seg = w._usage[tid].est_cost_usd
+    assert seg and seg > 0
+    portal().call(w.pause, tid)
+    assert wait_for(lambda: get_task(tid).status in ("cancelled", "paused")), get_task(tid).status
+    time.sleep(0.3)
+    t, row = get_task(tid), usage_row(tid)
+    assert t.status == "cancelled" and abs(t.total_cost_usd - (0.25 + seg)) < 1e-9
+    assert abs(row.est_cost_usd - (0.25 + seg)) < 1e-9
+
+
 def test_setup_failure_before_spawn_drops_the_pausing_mark(client, monkeypatch):
     """M7: a run that ends in _finish before its process exists (here: no credential) leaves no stale
     `_pausing` entry behind."""
