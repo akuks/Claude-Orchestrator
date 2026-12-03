@@ -385,6 +385,24 @@ def test_raise_leaving_under_a_cent_refused(no_tick):
     asyncio.run(go())
 
 
+def test_raise_of_exactly_one_cent_accepted(no_tick):
+    """0.11 - 0.10 is 0.00999... in floats; compared in whole cents it is one cent, so it is accepted."""
+    async def go():
+        a = await _agent()
+        rid = await _make_run([stage(a), stage(a, name="Next")], budget=0.1)
+        r = WorkflowRunner(FakeWorker(), 999)
+        await r.start_run(rid)
+        await _set(rid, 0, Status.COMPLETED, cost=0.1)
+        await r._advance(rid)
+        assert (await _run(rid)).status == "paused"
+        await r.raise_budget(rid, 0.11, ANN)
+        run = await _run(rid)
+        assert run.budget_usd == pytest.approx(0.11) and run.status == "running"
+        assert "Budget raised to $0.11 by Ann" in texts(run)
+
+    asyncio.run(go())
+
+
 def test_raise_refused_on_inactive_run(no_tick):
     async def go():
         a = await _agent()

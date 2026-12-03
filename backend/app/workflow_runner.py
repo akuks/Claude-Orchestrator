@@ -1499,7 +1499,9 @@ class WorkflowRunner:
                 spent = await _spent(s, run)
                 if not new > spent:
                     raise ValueError(f"the budget must be more than the ${spent:.2f} already spent")
-                if new - spent < BUDGET_MIN:
+                # In whole cents (each amount rounded to 2 decimals first), so float noise
+                # cannot refuse a raise of exactly $0.01.
+                if round(new * 100) - round(spent * 100) < 1:
                     raise ValueError("the new limit must leave at least $0.01 to spend")
                 run.budget_usd = new
                 runlog.append(run, f"Budget raised to ${new:.2f} by {_user_name(user)}")
