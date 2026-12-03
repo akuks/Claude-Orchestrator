@@ -352,14 +352,16 @@ class WorkerManager:
 
     async def resume_paused(self, task_id: str) -> bool:
         """A paused step is queued again (its paused record kept: it continues its own session with the
-        note). True when it was paused and is queued now."""
-        self._pausing.discard(task_id)
+        note). True when it was paused and is queued now. A run still winding down from the pause (row not
+        `paused` yet) is left to end `paused`: nothing changes and the answer is False."""
         async with SessionLocal() as s:
             res = await s.execute(update(Task).where(Task.id == task_id, Task.status == Status.PAUSED)
                                   .values(status=Status.QUEUED))
             await s.commit()
             if not res.rowcount:
                 return False
+        self._pausing.discard(task_id)
+        async with SessionLocal() as s:
             t = await s.get(Task, task_id)
             priority, created_at = t.priority, t.created_at
         await self._enqueue(task_id, priority, created_at)
@@ -448,6 +450,9 @@ class WorkerManager:
             asyncio.create_task(self._run_guarded(task_id))
 
     async def _run_guarded(self, task_id: str) -> None:
+        if task_id in self._active:  # a second queue entry of a step already running: never a second process
+            self._sem.release()
+            return
         self._active.add(task_id)
         try:
             await self._run_job(task_id)
@@ -526,6 +531,12 @@ class WorkerManager:
                 return
             if task_id in self._cancelled:
                 await self._end_cancelled_queued(s, task)
+                return
+            # only a queued row starts (a stale queue entry of a row already running, paused or ended doesn't)
+            moved = await s.execute(update(Task).where(Task.id == task_id, Task.status == Status.QUEUED)
+                                    .values(status=Status.RUNNING))
+            if not moved.rowcount:
+                await s.rollback()
                 return
             task.status = Status.RUNNING
             task.started_at = _now()

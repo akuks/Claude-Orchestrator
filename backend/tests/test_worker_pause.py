@@ -444,3 +444,78 @@ def test_pause_during_setup_stops_the_run_at_spawn(client, tmp_path, monkeypatch
         assert events(tid, "paused") and not events(tid, "completed")
     finally:
         set_task(tid, status="cancelled")
+
+
+# ---- fix round 1 -------------------------------------------------------------------------------------
+
+
+def test_resume_while_the_stopped_run_winds_down_never_fails_it(client, tmp_path, monkeypatch):
+    """Resume called after the SIGTERM but before the row reads `paused`: the run still ends paused."""
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="stay [hang]", created_by=owner.user_id, workspace_dir=str(tmp_path))
+    w = worker()
+    real = w._consume_stdout
+    answers = []
+
+    async def consume(proc, emit, result, ctx):
+        await real(proc, emit, result, ctx)
+        if ctx["task_id"] == tid:
+            answers.append(await w.resume_paused(tid))  # the row is still `running` here
+
+    monkeypatch.setattr(w, "_consume_stdout", consume)
+    try:
+        submit(tid)
+        assert wait_for(lambda: get_task(tid).status == "running" and get_task(tid).session_id)
+        portal().call(w.pause, tid)
+        assert wait_for(lambda: get_task(tid).status == "paused"), get_task(tid).status
+        assert answers == [False]
+        t = get_task(tid)
+        assert t.attempt == 0 and t.error is None
+        assert not events(tid, "retry") and not events(tid, "completed") and events(tid, "paused")
+    finally:
+        set_task(tid, status="cancelled")
+
+
+def test_paused_and_resumed_before_pickup_runs_once(client, tmp_path):
+    """Paused while queued and resumed before the worker picked it: the old queue entry and the resume's
+    entry run the step once."""
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="quick work", created_by=owner.user_id, workspace_dir=str(tmp_path))
+    portal().call(worker().pause, tid)
+    assert portal().call(worker().resume_paused, tid) is True
+    submit(tid)  # the entry it had before the pause
+    assert wait_task(owner, tid)["status"] == "completed"
+    time.sleep(1.0)
+    assert len(events(tid, "started")) == 1 and get_task(tid).status == "completed"
+
+
+def test_paused_during_retry_backoff_and_resumed_runs_once(client, tmp_path):
+    """Paused in a retry backoff and resumed before it ends: the backoff's timer finds the step already
+    running and never starts a second process."""
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="stay [hang]", created_by=owner.user_id, workspace_dir=str(tmp_path))
+    w = worker()
+    t = get_task(tid)
+    try:
+        portal().call(w.pause, tid)
+        assert portal().call(w.resume_paused, tid) is True
+        assert wait_for(lambda: get_task(tid).status == "running" and get_task(tid).session_id)
+        portal().call(w._retry_after, tid, 0.0, t.priority, t.created_at)  # the backoff's timer fires
+        time.sleep(1.5)
+        assert len(events(tid, "started")) == 1 and get_task(tid).status == "running"
+    finally:
+        portal().call(w.cancel, tid)
+        assert wait_task(owner, tid)["status"] == "cancelled"
+
+
+def test_a_stale_entry_never_takes_a_row_that_is_not_queued(client, tmp_path):
+    """The load block moves only a queued row to running (a row awaiting approval stays put)."""
+    owner = _owner(client)
+    tid = mk_task(status="awaiting_approval", prompt="quick work", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path))
+    try:
+        submit(tid)
+        time.sleep(1.0)
+        assert get_task(tid).status == "awaiting_approval" and not events(tid, "started")
+    finally:
+        set_task(tid, status="cancelled")
