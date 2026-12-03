@@ -847,6 +847,13 @@ class ProjectBuild(Base):
     test_command: Mapped[str] = mapped_column(String(500), default="", server_default="")
     # The project folder was empty at Start: milestone 1 sets it up and runs without the test step.
     started_empty: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # A build from one of the person's saved workflows (template "custom"): the workflow picked (display only, no
+    # foreign key, so it can still be deleted) and a copy of its name, stages and per-run budget at Start. Every
+    # milestone runs the copy, so later edits to the saved workflow never change the build.
+    source_workflow_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    source_stages: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    source_budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     spent_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     plan_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
