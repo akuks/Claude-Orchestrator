@@ -96,7 +96,8 @@ function Details({ build }) {
               <dl className="co-bld-dl">
                 <dt>Build id</dt><dd>{build.id}</dd>
                 <dt>Project id</dt><dd>{build.project_id}</dd>
-                <dt>Kind</dt><dd>{build.template}</dd>
+                <dt>Kind</dt><dd>{build.template === 'custom' ? build.source_name : build.template}</dd>
+                {build.source_workflow_id && (<><dt>Saved workflow id</dt><dd>{build.source_workflow_id}</dd></>)}
                 <dt>Version</dt><dd>{build.version}</dd>
                 {build.plan_task_id && (<><dt>Planning task</dt><dd>{build.plan_task_id}</dd></>)}
                 {build.final_task_id && (<><dt>Final review task</dt><dd>{build.final_task_id}</dd></>)}
@@ -283,6 +284,9 @@ export default function BuildPage({ id, user, projects = [] }) {
           )}
         </div>
         <p className="co-bld-idea" data-testid="build-idea">{build.goal}</p>
+        {build.template === 'custom' && (
+          <p className="co-bld-muted" data-testid="build-kind">Each milestone runs through your workflow "{build.source_name}"</p>
+        )}
         <div className="co-bld-facts">
           <span data-testid="build-spend">Spent {limitText}</span>
           <span>{build.test_command ? `Checked with: ${build.test_command}` : 'No tests are run'}</span>
