@@ -626,6 +626,106 @@ def test_cancel_while_a_held_recovery_parks_ends_the_step_cancelled(client, monk
     assert t.status == "cancelled" and t.completed_at is not None and tid not in w._cancelled
 
 
+def _completed_publishes(monkeypatch, tid):
+    from app.events import broker
+
+    seen = []
+    real = broker.publish
+
+    async def publish(task_id, ev):
+        if task_id == tid and ev.get("type") == "completed":
+            seen.append(ev)
+        return await real(task_id, ev)
+
+    monkeypatch.setattr(broker, "publish", publish)
+    return seen
+
+
+def test_late_cancel_end_leaves_a_row_resumed_meanwhile_alone(client, monkeypatch):
+    """Fix round 1: the late cancel end reads the row `paused`, then a Resume queues it while the end is at
+    work (its critical-path warning): the row stays queued, no `completed` event, its paused cost unfolded."""
+    tid = mk_task(status="paused", recovery={**_paused_record(), "spent_before": 0.3})
+    w = worker()
+    seen = _completed_publishes(monkeypatch, tid)
+    real = w._emit_critical_paths
+
+    async def resumed_meanwhile(task_id, ctx, emit):
+        if task_id == tid:
+            async with SessionLocal() as s:
+                (await s.get(Task, tid)).status = "queued"
+                await s.commit()
+        return await real(task_id, ctx, emit)
+
+    monkeypatch.setattr(w, "_emit_critical_paths", resumed_meanwhile)
+    w._cancelled.add(tid)
+    w._run_edits[tid] = [{"tool": "Edit", "path": "x.py"}]
+    try:
+        ended = portal().call(w._end_if_cancelled_paused, tid)
+    finally:
+        w._cancelled.discard(tid)
+        w._run_edits.pop(tid, None)
+    t = get_task(tid)
+    assert ended is False and t.status == "queued" and t.completed_at is None
+    assert seen == [] and t.total_cost_usd is None and abs(t.recovery["spent_before"] - 0.3) < 1e-9
+    set_task(tid, status="cancelled")
+
+
+def _both_read_first(monkeypatch, tid):
+    """The worker's sessions: the first two reads of row ``tid`` wait for each other (both see it `paused`
+    before either acts on it)."""
+    from app import worker as worker_mod
+
+    real = worker_mod.SessionLocal
+    arrived, both_in = [], asyncio.Event()
+
+    class Session:
+        def __init__(self):
+            self._cm = real()
+
+        async def __aenter__(self):
+            self._s = await self._cm.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc):
+            return await self._cm.__aexit__(*exc)
+
+        async def get(self, cls, key, *a, **kw):
+            obj = await self._s.get(cls, key, *a, **kw)
+            if cls is Task and key == tid and len(arrived) < 2:
+                arrived.append(key)
+                if len(arrived) == 2:
+                    both_in.set()
+                await both_in.wait()
+            return obj
+
+        def __getattr__(self, name):
+            return getattr(self._s, name)
+
+    monkeypatch.setattr(worker_mod, "SessionLocal", Session)
+
+
+def test_cancel_and_the_late_cancel_end_end_a_paused_row_once(client, monkeypatch):
+    """Fix round 1: cancel() and _end_if_cancelled_paused both read the row `paused`: it ends once (one
+    `completed` event, its paused cost counted once), whichever goes first."""
+    w = worker()
+    for first_cancel in (True, False):
+        tid = mk_task(status="paused", recovery={**_paused_record(), "spent_before": 0.3})
+        seen = _completed_publishes(monkeypatch, tid)
+
+        async def both():
+            _both_read_first(monkeypatch, tid)
+            w._cancelled.add(tid)
+            a, b = w.cancel(tid), w._end_if_cancelled_paused(tid)
+            await asyncio.gather(*((a, b) if first_cancel else (b, a)))
+
+        portal().call(both)
+        t = get_task(tid)
+        assert len(seen) == 1, (first_cancel, seen)
+        assert t.status == "cancelled" and t.completed_at is not None
+        assert abs(t.total_cost_usd - 0.3) < 1e-9 and tid not in w._cancelled
+        monkeypatch.undo()
+
+
 def test_exit_zero_without_a_result_at_pause_is_paused_not_completed(client, tmp_path):
     """I4: a claude that handles SIGTERM and exits 0 without a `result` event did not finish its step."""
     owner = _owner(client)

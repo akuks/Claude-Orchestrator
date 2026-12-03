@@ -335,7 +335,7 @@ class WorkerManager:
                 # (the mark gone: a pause wind-down ended it while this read was at work)
                 if task is not None and task.status == Status.PAUSED and task_id in self._cancelled:
                     self._pausing.discard(task_id)
-                    await self._end_cancelled_queued(s, task)
+                    await self._end_cancelled_queued(s, task, only_from=Status.PAUSED)
 
     async def pause(self, task_id: str) -> None:
         """A person's pause: a live run is stopped (its end is `paused`, not failed, see _stop_for_pause);
@@ -400,20 +400,38 @@ class WorkerManager:
 
         timer.add_done_callback(_done)
 
-    async def _end_cancelled_queued(self, s, task: Task) -> None:
+    async def _end_cancelled_queued(self, s, task: Task, *, only_from: str | None = None) -> bool:
         """A cancelled step that never runs again (cancelled while queued or in a retry backoff): CANCELLED,
         the `completed` event, the critical-path warning for the edits of its earlier attempts, and its
-        cancel / edit bookkeeping dropped."""
+        cancel / edit bookkeeping dropped. ``only_from``: the row ends only while its status is still that
+        one (one conditional write: a Resume or a pickup during the awaits here wins), else nothing is
+        written or sent and the answer is False."""
         task_id = task.id
         self._cancelled.discard(task_id)
         edits = self._run_edits.pop(task_id, None)
         self._run_ctx.pop(task_id, None)
         if edits:
             await self._emit_critical_paths(task_id, {"edit_calls": edits}, self._emit_offline_for(task_id))
-        self._fold_spent(task)
-        task.status = Status.CANCELLED
-        task.completed_at = _now()
-        await s.commit()
+        if only_from is None:
+            self._fold_spent(task)
+            task.status = Status.CANCELLED
+            task.completed_at = _now()
+            await s.commit()
+        else:
+            # the fold worked out from the read, written only with the status change (the object untouched:
+            # an autoflush would write it whatever the status)
+            rec = task.recovery
+            spent = self._spent_before(rec)
+            values = {"status": Status.CANCELLED, "completed_at": _now()}
+            if isinstance(rec, dict) and "spent_before" in rec:
+                values["recovery"] = {**rec, "spent_before": 0.0}
+            if spent > 0:
+                values["total_cost_usd"] = (task.total_cost_usd or 0.0) + spent
+            res = await s.execute(update(Task).where(Task.id == task_id, Task.status == only_from)
+                                  .values(**values).execution_options(synchronize_session=False))
+            await s.commit()
+            if not res.rowcount:
+                return False
         await broker.publish(
             task_id, {"seq": 0, "type": "completed", "payload": {"status": Status.CANCELLED}}
         )
@@ -421,6 +439,7 @@ class WorkerManager:
             await guard_grants.after_task_finished(task_id, submit=self.submit)
         except Exception:  # noqa: BLE001
             pass
+        return True
 
     async def _retry_after(self, task_id, delay, priority, created_at) -> None:
         await asyncio.sleep(delay)
@@ -1313,8 +1332,7 @@ class WorkerManager:
             if t is None or t.status != Status.PAUSED or task_id not in self._cancelled:
                 return False
             self._pausing.discard(task_id)
-            await self._end_cancelled_queued(s, t)
-        return True
+            return await self._end_cancelled_queued(s, t, only_from=Status.PAUSED)
 
     async def _park_if_paused(self, task_id: str) -> bool:
         """On pickup: a paused step, one a person is pausing, or a step of a held run stays (or becomes)
