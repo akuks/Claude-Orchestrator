@@ -17,6 +17,10 @@ class Status:
     BUSY = ACTIVE | {PAUSED}
 
 
+# a resumed paused step never gets less than this as its --max-budget-usd (the worker; the run's reserve)
+RESUME_BUDGET_FLOOR = 0.01
+
+
 class Priority:
     LOW = "low"
     NORMAL = "normal"

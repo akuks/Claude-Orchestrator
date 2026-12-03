@@ -62,7 +62,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, select, update
 
-from .constants import Status
+from .constants import RESUME_BUDGET_FLOOR, Status
 from .database import SessionLocal
 from . import flowgraph, planlimits, tiers
 from .gates import codestate, executor, fixloop, outputs as typed_outputs, preflight, runlog, totals
@@ -310,18 +310,30 @@ def _budget_cap(own: float | None, remaining: float | None) -> float | None:
     return remaining if own is None else min(own, remaining)
 
 
+def _cap_left(cap, rec) -> float:
+    """What a step may still spend of its cap: a paused (or resumed) step's paused segments' cost (counted
+    by _spent) comes off it, as the worker's resumed --max-budget-usd (never under its floor while any is
+    left)."""
+    cap = float(cap or 0.0)
+    before = _spent_before(rec)
+    if not before:
+        return cap
+    left = round(cap - before, 6)
+    return max(left, RESUME_BUDGET_FLOOR) if left > 0 else 0.0
+
+
 async def _reserved(s, run) -> float:
-    """What the run's tasks still at work may spend: their caps (max_budget_usd), for the ones
-    with no recorded cost yet, of each step's current attempt (a fix task carries its gate's
-    attempt); an older attempt's task left waiting does not hold later steps."""
+    """What the run's tasks still at work (paused ones too) may spend: what is left of their caps
+    (max_budget_usd), for the ones with no recorded cost yet, of each step's current attempt (a fix
+    task carries its gate's attempt); an older attempt's task left waiting does not hold later steps."""
     rows = (
         await s.execute(
-            select(Task.stage_index, Task.stage_attempt, Task.max_budget_usd).where(
-                Task.workflow_run_id == run.id, Task.status.in_(list(Status.ACTIVE)),
+            select(Task.stage_index, Task.stage_attempt, Task.max_budget_usd, Task.recovery).where(
+                Task.workflow_run_id == run.id, Task.status.in_(list(Status.BUSY)),
                 Task.total_cost_usd.is_(None))
         )
     ).all()
-    return float(sum(cap or 0.0 for j, att, cap in rows
+    return float(sum(_cap_left(cap, rec) for j, att, cap, rec in rows
                      if j is not None and (att or 0) == _attempt(run, j)))
 
 

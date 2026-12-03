@@ -662,6 +662,29 @@ def test_spent_counts_a_paused_steps_cost(fakes, agents):
     asyncio.run(go())
 
 
+def test_reserved_counts_a_paused_or_resumed_steps_remaining_cap(fakes, agents):
+    """Backlog B: a paused step (and a resumed one, running again) holds what is left of its cap (cap minus
+    its paused segments' cost, which _spent already counts) for side-by-side steps' budget."""
+
+    async def go():
+        r = WorkflowRunner(FakeWorker(), 999)
+        rid = await _make_run([dev(agents[0])], budget=5.0)
+        await r.start_run(rid)
+        for st in (Status.PAUSED, Status.RUNNING, Status.QUEUED):
+            await _set_tasks(rid, 0, st, max_budget_usd=1.0, total_cost_usd=None,
+                             recovery={"paused": True, "spent_before": 0.3})
+            async with SessionLocal() as s:
+                assert abs(await wr._reserved(s, await s.get(WorkflowRun, rid)) - 0.7) < 1e-9, st
+        await _set_tasks(rid, 0, Status.PAUSED, recovery={"paused": True, "spent_before": 1.2})
+        async with SessionLocal() as s:  # nothing left of its cap: it holds nothing
+            assert await wr._reserved(s, await s.get(WorkflowRun, rid)) == 0.0
+        await _set_tasks(rid, 0, Status.RUNNING, recovery=None)
+        async with SessionLocal() as s:  # a step never paused: its whole cap
+            assert abs(await wr._reserved(s, await s.get(WorkflowRun, rid)) - 1.0) < 1e-9
+
+    asyncio.run(go())
+
+
 def test_resume_queues_only_the_current_attempts_paused_steps(fakes, agents):
     """M2: a paused task of an older attempt of the step is not queued again at the next tick."""
 

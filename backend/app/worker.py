@@ -27,7 +27,7 @@ from . import auth, context_store, mcp_manager, memory, notifications, planlimit
 from .access import effective_project_id
 from .agent_env import PROJECT_ENV_BLOCKED, MissingCredential, build_agent_env, credential_ref
 from .config import settings
-from .constants import Priority, Status
+from .constants import RESUME_BUDGET_FLOOR, Priority, Status
 from .decisions import after_run
 from .decisions import track as decision_track
 from .database import SessionLocal
@@ -56,7 +56,6 @@ log = logging.getLogger(__name__)
 _AFTER_JOBS: set = set()
 
 _MAX_TOOL_RESULT_CHARS = 2000
-RESUME_BUDGET_FLOOR = 0.01  # a resumed paused step never gets less than this as its --max-budget-usd
 
 
 def _guard_project(proj: Project, directory: str | None) -> SimpleNamespace:
