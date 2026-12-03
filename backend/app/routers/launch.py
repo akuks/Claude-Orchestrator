@@ -139,7 +139,10 @@ async def add_item(project_id: str, payload: LaunchItemIn, request: Request):
         _check_section(payload.section)
         if await _title_taken(s, project_id, title):
             raise HTTPException(422, DUPLICATE)
-        n = await store.next_number(s, project_id)  # takes the project row lock until commit
+        try:
+            n = await store.next_number(s, project_id)  # takes the project row lock until commit
+        except ValueError:  # an admin passes the role check for any id, even one with no project
+            raise HTTPException(404, "Project not found") from None
         item = LaunchItem(project_id=project_id, number=n, title=title, section=payload.section,
                           status="open", added_at=_now(), added_by=principal.user.id)
         s.add(item)

@@ -41,7 +41,7 @@ Workflow runs and checks:
 - [ ] Builds from a saved workflow: the per-tick access check loads every agent with a project (select only the pinned ids); "can no longer work on this project" is misleading when the lost role is on the workflow's agents' project; a title or test-command edit that fails the stage check gives no hint until the next milestone.
 
 Launch list, decisions, helpers:
-- [ ] Admin adding a launch item to a project that doesn't exist gets a 500 (5b); edits are lost after a restart recovery (5b); the modal forgets the item after a failed create (5b).
+- [ ] Launch-list edits are lost after a restart recovery (5b); the modal forgets the item after a failed create (5b).
 - [ ] No "Suggest" button for people, REST only (4b); the Decisions badge only refreshes when the project changes (4b); the 3-per-task and 50-pending caps can be passed by two requests at once (4b).
 - [ ] Shell commands aren't checked against outside-CAN or wildcard CANNOT globs, only file tools are (4c).
 - [ ] No notes before shell-command edits (4a); "Make this a rule" is a text match (4a).
