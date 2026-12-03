@@ -324,6 +324,72 @@ def test_pause_stops_agent_tasks_and_resume_queues_them_again(fakes, agents):
     asyncio.run(go())
 
 
+def test_resume_right_after_pause_waits_for_the_pause_to_finish(fakes, agents):
+    """Backlog D: Resume landing while Pause's after-lock part (stopping tasks) is still at work waits for it:
+    the pause never stops a task of the resumed run, so every step ends queued again with the run not held."""
+    a, b = agents
+
+    class SlowPause(FakeWorker):
+        def __init__(self):
+            super().__init__()
+            self.gate = asyncio.Event()
+            self.in_pause = asyncio.Event()
+
+        async def pause(self, tid):
+            self.in_pause.set()
+            await self.gate.wait()
+            await super().pause(tid)
+
+    async def go():
+        rid = await _make_run([{"name": "Dev", "items": [{"agent": a, "prompt": "x"}, {"agent": b, "prompt": "y"}]}])
+        w = SlowPause()
+        r = WorkflowRunner(w, 999)
+        await r.start_run(rid)
+        task_ids = [t.id for t in await _tasks(rid, 0)]
+        await _set_tasks(rid, 0, Status.RUNNING)
+        pausing = asyncio.create_task(r.pause_run(rid, ANN))
+        await asyncio.wait_for(w.in_pause.wait(), 5)
+        resuming = asyncio.create_task(r.resume_run(rid, ANN))
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+        assert is_held(await _run(rid)) and not resuming.done()  # Resume waits for Pause
+        w.gate.set()
+        await asyncio.wait_for(asyncio.gather(pausing, resuming), 5)
+        assert not is_held(await _run(rid))
+        assert sorted(w.resumed) == sorted(task_ids)
+        assert {t.status for t in await _tasks(rid, 0)} == {Status.QUEUED}
+
+    asyncio.run(go())
+
+
+def test_tick_forgets_pause_resume_locks_of_runs_no_longer_active(fakes, agents):
+    """Fix round 1: the per-run Pause / Resume locks are pruned like the run locks (a held one is kept)."""
+
+    async def go():
+        r = WorkflowRunner(FakeWorker(), 999)
+
+        async def no_advance(rid, first=False):
+            return None
+
+        r._advance = no_advance
+        live = await _make_run([dev(agents[0])])
+        async with SessionLocal() as s:
+            (await s.get(WorkflowRun, live)).status = "running"
+            await s.commit()
+        gone, busy = uuid.uuid4().hex, uuid.uuid4().hex
+        for rid in (live, gone, busy):
+            r._hold_lock(rid)
+        await r._hold_lock(busy).acquire()
+        await r._tick()
+        assert gone not in r._hold_locks and gone not in r._hold_lock_loops
+        assert live in r._hold_locks and busy in r._hold_locks and busy in r._hold_lock_loops
+        r._hold_lock(busy).release()
+        await r._tick()
+        assert busy not in r._hold_locks
+
+    asyncio.run(go())
+
+
 def test_pause_twice_and_pause_finished_are_refused(fakes, agents):
     async def go():
         r = WorkflowRunner(FakeWorker(), 999)
@@ -658,6 +724,29 @@ def test_spent_counts_a_paused_steps_cost(fakes, agents):
         await _set_tasks(rid, 0, Status.COMPLETED, total_cost_usd=0.5, recovery={"paused": True, "spent_before": 0.0})
         async with SessionLocal() as s:
             assert abs(await wr._spent(s, await s.get(WorkflowRun, rid)) - 0.5) < 1e-9
+
+    asyncio.run(go())
+
+
+def test_reserved_counts_a_paused_or_resumed_steps_remaining_cap(fakes, agents):
+    """Backlog B: a paused step (and a resumed one, running again) holds what is left of its cap (cap minus
+    its paused segments' cost, which _spent already counts) for side-by-side steps' budget."""
+
+    async def go():
+        r = WorkflowRunner(FakeWorker(), 999)
+        rid = await _make_run([dev(agents[0])], budget=5.0)
+        await r.start_run(rid)
+        for st in (Status.PAUSED, Status.RUNNING, Status.QUEUED):
+            await _set_tasks(rid, 0, st, max_budget_usd=1.0, total_cost_usd=None,
+                             recovery={"paused": True, "spent_before": 0.3})
+            async with SessionLocal() as s:
+                assert abs(await wr._reserved(s, await s.get(WorkflowRun, rid)) - 0.7) < 1e-9, st
+        await _set_tasks(rid, 0, Status.PAUSED, recovery={"paused": True, "spent_before": 1.2})
+        async with SessionLocal() as s:  # nothing left of its cap: it holds nothing
+            assert await wr._reserved(s, await s.get(WorkflowRun, rid)) == 0.0
+        await _set_tasks(rid, 0, Status.RUNNING, recovery=None)
+        async with SessionLocal() as s:  # a step never paused: its whole cap
+            assert abs(await wr._reserved(s, await s.get(WorkflowRun, rid)) - 1.0) < 1e-9
 
     asyncio.run(go())
 

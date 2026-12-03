@@ -971,9 +971,9 @@ async def retry_run(run_id: str, request: Request):
     """Re-run the failed stage and continue the pipeline."""
     async with SessionLocal() as s:
         run = await _require_run(s, request.state.principal, run_id, manage=True)
+        await _refuse_build_run(s, run)  # a build's run: the build's own words, whatever its status
         if run.status != "failed":
             raise HTTPException(400, "Only a failed run can be retried")
-        await _refuse_build_run(s, run)
     await request.app.state.workflow_runner.retry_run(run_id)
     async with SessionLocal() as s:
         return WorkflowRunSummaryOut.model_validate(await s.get(WorkflowRun, run_id))

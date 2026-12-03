@@ -585,6 +585,147 @@ def test_cancel_during_a_held_recovery_ends_the_step_cancelled(client, monkeypat
     assert get_task(tid).status == "cancelled" and tid not in w._cancelled
 
 
+def _cancel_lands_at_park(monkeypatch, w, tid):
+    """Cancel lands while the paused row is being committed: cancel() read the row still `running` (so it
+    ended nothing) and only its mark is left."""
+    real = type(w)._park_row
+
+    def park(t, *a, **kw):
+        real(t, *a, **kw)
+        if t.id == tid:
+            w._cancelled.add(tid)
+
+    monkeypatch.setattr(type(w), "_park_row", staticmethod(park))
+
+
+def test_cancel_while_the_paused_row_commits_ends_the_step_cancelled(client, tmp_path, monkeypatch):
+    """Backlog A: a cancel mark left after _stop_for_pause committed the paused row ends it cancelled."""
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="stay [hang]", created_by=owner.user_id, workspace_dir=str(tmp_path))
+    w = worker()
+    _cancel_lands_at_park(monkeypatch, w, tid)
+    submit(tid)
+    assert wait_for(lambda: get_task(tid).status == "running" and get_task(tid).session_id)
+    portal().call(w.pause, tid)
+    assert wait_for(lambda: get_task(tid).status == "cancelled"), get_task(tid).status
+    time.sleep(0.3)
+    t = get_task(tid)
+    assert t.status == "cancelled" and t.completed_at is not None
+    assert tid not in w._cancelled and tid not in w._pausing
+
+
+def test_cancel_while_a_held_recovery_parks_ends_the_step_cancelled(client, monkeypatch):
+    """Backlog A: the same after recover()'s held branch committed the paused row."""
+    rid = mk_run(held=True)
+    tid = mk_task(workflow_run_id=rid)
+    w = worker()
+    _cancel_lands_at_park(monkeypatch, w, tid)
+    out, held = _recover_live(tid)
+    assert held == []
+    t = get_task(tid)
+    assert t.status == "cancelled" and t.completed_at is not None and tid not in w._cancelled
+
+
+def _completed_publishes(monkeypatch, tid):
+    from app.events import broker
+
+    seen = []
+    real = broker.publish
+
+    async def publish(task_id, ev):
+        if task_id == tid and ev.get("type") == "completed":
+            seen.append(ev)
+        return await real(task_id, ev)
+
+    monkeypatch.setattr(broker, "publish", publish)
+    return seen
+
+
+def test_late_cancel_end_leaves_a_row_resumed_meanwhile_alone(client, monkeypatch):
+    """Fix round 1: the late cancel end reads the row `paused`, then a Resume queues it while the end is at
+    work (its critical-path warning): the row stays queued, no `completed` event, its paused cost unfolded."""
+    tid = mk_task(status="paused", recovery={**_paused_record(), "spent_before": 0.3})
+    w = worker()
+    seen = _completed_publishes(monkeypatch, tid)
+    real = w._emit_critical_paths
+
+    async def resumed_meanwhile(task_id, ctx, emit):
+        if task_id == tid:
+            async with SessionLocal() as s:
+                (await s.get(Task, tid)).status = "queued"
+                await s.commit()
+        return await real(task_id, ctx, emit)
+
+    monkeypatch.setattr(w, "_emit_critical_paths", resumed_meanwhile)
+    w._cancelled.add(tid)
+    w._run_edits[tid] = [{"tool": "Edit", "path": "x.py"}]
+    try:
+        ended = portal().call(w._end_if_cancelled_paused, tid)
+    finally:
+        w._cancelled.discard(tid)
+        w._run_edits.pop(tid, None)
+    t = get_task(tid)
+    assert ended is False and t.status == "queued" and t.completed_at is None
+    assert seen == [] and t.total_cost_usd is None and abs(t.recovery["spent_before"] - 0.3) < 1e-9
+    set_task(tid, status="cancelled")
+
+
+def _both_read_first(monkeypatch, tid):
+    """The worker's sessions: the first two reads of row ``tid`` wait for each other (both see it `paused`
+    before either acts on it)."""
+    from app import worker as worker_mod
+
+    real = worker_mod.SessionLocal
+    arrived, both_in = [], asyncio.Event()
+
+    class Session:
+        def __init__(self):
+            self._cm = real()
+
+        async def __aenter__(self):
+            self._s = await self._cm.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc):
+            return await self._cm.__aexit__(*exc)
+
+        async def get(self, cls, key, *a, **kw):
+            obj = await self._s.get(cls, key, *a, **kw)
+            if cls is Task and key == tid and len(arrived) < 2:
+                arrived.append(key)
+                if len(arrived) == 2:
+                    both_in.set()
+                await both_in.wait()
+            return obj
+
+        def __getattr__(self, name):
+            return getattr(self._s, name)
+
+    monkeypatch.setattr(worker_mod, "SessionLocal", Session)
+
+
+def test_cancel_and_the_late_cancel_end_end_a_paused_row_once(client, monkeypatch):
+    """Fix round 1: cancel() and _end_if_cancelled_paused both read the row `paused`: it ends once (one
+    `completed` event, its paused cost counted once), whichever goes first."""
+    w = worker()
+    for first_cancel in (True, False):
+        tid = mk_task(status="paused", recovery={**_paused_record(), "spent_before": 0.3})
+        seen = _completed_publishes(monkeypatch, tid)
+
+        async def both():
+            _both_read_first(monkeypatch, tid)
+            w._cancelled.add(tid)
+            a, b = w.cancel(tid), w._end_if_cancelled_paused(tid)
+            await asyncio.gather(*((a, b) if first_cancel else (b, a)))
+
+        portal().call(both)
+        t = get_task(tid)
+        assert len(seen) == 1, (first_cancel, seen)
+        assert t.status == "cancelled" and t.completed_at is not None
+        assert abs(t.total_cost_usd - 0.3) < 1e-9 and tid not in w._cancelled
+        monkeypatch.undo()
+
+
 def test_exit_zero_without_a_result_at_pause_is_paused_not_completed(client, tmp_path):
     """I4: a claude that handles SIGTERM and exits 0 without a `result` event did not finish its step."""
     owner = _owner(client)
@@ -636,6 +777,53 @@ def test_resume_lowers_the_budget_and_counts_the_paused_cost_at_finish(client, t
     t = get_task(tid)
     assert abs(t.total_cost_usd - 0.41) < 1e-9  # the run's 0.01 + the paused segment's 0.4
     assert not t.recovery.get("spent_before")  # counted once
+
+
+def usage_row(tid):
+    from app.models import TaskUsage
+
+    async def go():
+        async with SessionLocal() as s:
+            return await s.get(TaskUsage, tid)
+
+    return run(go())
+
+
+def test_resumed_steps_usage_row_counts_its_paused_cost(client, tmp_path):
+    """Backlog C: at the finish the usage row's cost is the step's total (the run's 0.01 + the paused 0.4)."""
+    owner = _owner(client)
+    key = env_probe_key()
+    tid = mk_task(status="paused", prompt=f"work [prompt-probe:{key}] [env-probe:{key}]", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path), max_budget_usd=1.0,
+                  recovery={**_paused_record(key), "spent_before": 0.4})
+    assert portal().call(worker().resume_paused, tid) is True
+    assert wait_task(owner, tid, timeout=60)["status"] == "completed"
+    t, row = get_task(tid), usage_row(tid)
+    assert row is not None and abs(row.est_cost_usd - 0.41) < 1e-9
+    assert abs(row.est_cost_usd - t.total_cost_usd) < 1e-9
+
+
+def test_usage_row_of_a_step_ending_before_its_run_holds_the_paused_cost_once(client, tmp_path):
+    """Backlog C: a resumed step that ends before claude starts (nothing left of its cap): its usage row still
+    holds the stopped segment's estimate, which the paused cost already counts; it becomes the step total."""
+    from app.models import TaskUsage
+
+    owner = _owner(client)
+    key = env_probe_key()
+    tid = mk_task(status="paused", prompt=f"work [prompt-probe:{key}] [env-probe:{key}]", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path), max_budget_usd=1.0,
+                  recovery={**_paused_record(key), "spent_before": 1.0})
+
+    async def seg():
+        async with SessionLocal() as s:
+            s.add(TaskUsage(task_id=tid, root_id=tid, est_cost_usd=0.6, bands=[]))
+            await s.commit()
+
+    run(seg())
+    assert portal().call(worker().resume_paused, tid) is True
+    assert wait_task(owner, tid, timeout=60)["status"] == "failed"
+    t, row = get_task(tid), usage_row(tid)
+    assert abs(t.total_cost_usd - 1.0) < 1e-9 and abs(row.est_cost_usd - 1.0) < 1e-9
 
 
 def test_resume_budget_never_goes_below_the_floor(client, tmp_path):

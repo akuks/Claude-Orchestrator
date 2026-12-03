@@ -62,7 +62,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, select, update
 
-from .constants import Status
+from .constants import RESUME_BUDGET_FLOOR, Status
 from .database import SessionLocal
 from . import flowgraph, planlimits, tiers
 from .gates import codestate, executor, fixloop, outputs as typed_outputs, preflight, runlog, totals
@@ -310,18 +310,30 @@ def _budget_cap(own: float | None, remaining: float | None) -> float | None:
     return remaining if own is None else min(own, remaining)
 
 
+def _cap_left(cap, rec) -> float:
+    """What a step may still spend of its cap: a paused (or resumed) step's paused segments' cost (counted
+    by _spent) comes off it, as the worker's resumed --max-budget-usd (never under its floor while any is
+    left)."""
+    cap = float(cap or 0.0)
+    before = _spent_before(rec)
+    if not before:
+        return cap
+    left = round(cap - before, 6)
+    return max(left, RESUME_BUDGET_FLOOR) if left > 0 else 0.0
+
+
 async def _reserved(s, run) -> float:
-    """What the run's tasks still at work may spend: their caps (max_budget_usd), for the ones
-    with no recorded cost yet, of each step's current attempt (a fix task carries its gate's
-    attempt); an older attempt's task left waiting does not hold later steps."""
+    """What the run's tasks still at work (paused ones too) may spend: what is left of their caps
+    (max_budget_usd), for the ones with no recorded cost yet, of each step's current attempt (a fix
+    task carries its gate's attempt); an older attempt's task left waiting does not hold later steps."""
     rows = (
         await s.execute(
-            select(Task.stage_index, Task.stage_attempt, Task.max_budget_usd).where(
-                Task.workflow_run_id == run.id, Task.status.in_(list(Status.ACTIVE)),
+            select(Task.stage_index, Task.stage_attempt, Task.max_budget_usd, Task.recovery).where(
+                Task.workflow_run_id == run.id, Task.status.in_(list(Status.BUSY)),
                 Task.total_cost_usd.is_(None))
         )
     ).all()
-    return float(sum(cap or 0.0 for j, att, cap in rows
+    return float(sum(_cap_left(cap, rec) for j, att, cap, rec in rows
                      if j is not None and (att or 0) == _attempt(run, j)))
 
 
@@ -994,6 +1006,9 @@ class WorkflowRunner:
         # several loops, production has one).
         self._locks: dict[str, asyncio.Lock] = {}
         self._lock_loops: dict[str, object] = {}
+        # Per-run Pause / Resume locks: each call whole (its after-lock part too), one at a time
+        self._hold_locks: dict[str, asyncio.Lock] = {}
+        self._hold_lock_loops: dict[str, object] = {}
         # (run_id, stage) -> hand-out of a gate task that ended in this process without
         # finishing its stage, so a respawn is not reported as a server restart.
         self._ended: dict[tuple[str, int], str] = {}
@@ -1031,12 +1046,21 @@ class WorkflowRunner:
     # Locking
     # ------------------------------------------------------------------
     def _lock(self, run_id: str) -> asyncio.Lock:
+        return self._loop_lock(self._locks, self._lock_loops, run_id)
+
+    def _hold_lock(self, run_id: str) -> asyncio.Lock:
+        """Pause and Resume of a run one after the other, each whole: a Resume right after a Pause waits
+        until the pause's clean-up (gates killed, tasks stopped, locks let go) is done."""
+        return self._loop_lock(self._hold_locks, self._hold_lock_loops, run_id)
+
+    @staticmethod
+    def _loop_lock(locks: dict, loops: dict, run_id: str) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
-        lk = self._locks.get(run_id)
-        if lk is None or self._lock_loops.get(run_id) is not loop:
+        lk = locks.get(run_id)
+        if lk is None or loops.get(run_id) is not loop:
             lk = asyncio.Lock()
-            self._locks[run_id] = lk
-            self._lock_loops[run_id] = loop
+            locks[run_id] = lk
+            loops[run_id] = loop
         return lk
 
     async def _locked(self, run_id: str, fn, pre: dict | None = None):
@@ -1156,15 +1180,16 @@ class WorkflowRunner:
                 await s.commit()
                 return tids
 
-        tids = await self._locked(run_id, fn)
-        await self._kill_gates(run_id, record=False)
-        for tid in tids:
-            try:
-                await self.worker.pause(tid)
-            except Exception:  # noqa: BLE001 - one task never stops the others' pause
-                log.exception("workflow runner: pausing task %s of run %s failed", tid, run_id)
-        # after the gates' processes are gone and the tasks (a fixer working in the folder) are stopping
-        release_project_locks(run_id)
+        async with self._hold_lock(run_id):
+            tids = await self._locked(run_id, fn)
+            await self._kill_gates(run_id, record=False)
+            for tid in tids:
+                try:
+                    await self.worker.pause(tid)
+                except Exception:  # noqa: BLE001 - one task never stops the others' pause
+                    log.exception("workflow runner: pausing task %s of run %s failed", tid, run_id)
+            # after the gates' processes are gone and the tasks (a fixer working in the folder) are stopping
+            release_project_locks(run_id)
 
     async def resume_run(self, run_id: str, user) -> None:
         """Clear a person's hold (whoever set it) and carry on: each paused task is queued again
@@ -1198,10 +1223,11 @@ class WorkflowRunner:
                 await s.commit()
                 return tids
 
-        tids = await self._locked(run_id, fn)
-        for tid in tids:
-            await self._resume_task(tid)
-        await self._advance(run_id)
+        async with self._hold_lock(run_id):  # after a Pause still at work
+            tids = await self._locked(run_id, fn)
+            for tid in tids:
+                await self._resume_task(tid)
+            await self._advance(run_id)
 
     async def _resume_task(self, tid: str) -> None:
         """Queue a paused task again. False from the worker (still winding down) is not an error:
@@ -1527,6 +1553,11 @@ class WorkflowRunner:
             if rid not in active and not self._locks[rid].locked():
                 self._locks.pop(rid, None)
                 self._lock_loops.pop(rid, None)
+        for rid in list(self._hold_locks):  # the Pause / Resume locks the same way (a held one is kept)
+            lk = self._hold_locks.get(rid)
+            if rid not in active and lk is not None and not lk.locked():
+                self._hold_locks.pop(rid, None)
+                self._hold_lock_loops.pop(rid, None)
         for key in list(self._ended):
             if key[0] not in active:
                 self._ended.pop(key, None)

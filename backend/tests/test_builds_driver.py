@@ -1151,6 +1151,23 @@ def test_retry_of_a_build_run_is_refused(client):
     assert asyncio.run(_runs(bid))[0].status == "failed"
 
 
+def test_retry_of_a_running_build_run_says_build_first(client):
+    """A build's run not failed (still running): the build's 409 comes before "Only a failed run…" (400)."""
+
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        bid = await _to_running(r, pid, ann)
+        await driver.tick_builds(r)
+        run = (await _runs(bid))[0]
+        assert run.status != "failed"
+        return run.id
+
+    rid = asyncio.run(go())
+    r = client.post(f"/workflows/runs/{rid}/retry")
+    assert r.status_code == 409 and r.json()["detail"] == BUILD_RUN
+
+
 def test_run_again_from_a_step_of_a_build_run_is_refused(client):
     bid, rid = asyncio.run(_failed_build_run())
     r = client.post(f"/workflows/runs/{rid}/stages/0/rerun")

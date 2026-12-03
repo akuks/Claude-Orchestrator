@@ -27,7 +27,7 @@ from . import auth, context_store, mcp_manager, memory, notifications, planlimit
 from .access import effective_project_id
 from .agent_env import PROJECT_ENV_BLOCKED, MissingCredential, build_agent_env, credential_ref
 from .config import settings
-from .constants import Priority, Status
+from .constants import RESUME_BUDGET_FLOOR, Priority, Status
 from .decisions import after_run
 from .decisions import track as decision_track
 from .database import SessionLocal
@@ -56,7 +56,6 @@ log = logging.getLogger(__name__)
 _AFTER_JOBS: set = set()
 
 _MAX_TOOL_RESULT_CHARS = 2000
-RESUME_BUDGET_FLOOR = 0.01  # a resumed paused step never gets less than this as its --max-budget-usd
 
 
 def _guard_project(proj: Project, directory: str | None) -> SimpleNamespace:
@@ -333,9 +332,10 @@ class WorkerManager:
         if proc is None:  # a paused step has no run and no queue entry: it ends here
             async with SessionLocal() as s:
                 task = await s.get(Task, task_id)
-                if task is not None and task.status == Status.PAUSED:
+                # (the mark gone: a pause wind-down ended it while this read was at work)
+                if task is not None and task.status == Status.PAUSED and task_id in self._cancelled:
                     self._pausing.discard(task_id)
-                    await self._end_cancelled_queued(s, task)
+                    await self._end_cancelled_queued(s, task, only_from=Status.PAUSED)
 
     async def pause(self, task_id: str) -> None:
         """A person's pause: a live run is stopped (its end is `paused`, not failed, see _stop_for_pause);
@@ -400,20 +400,38 @@ class WorkerManager:
 
         timer.add_done_callback(_done)
 
-    async def _end_cancelled_queued(self, s, task: Task) -> None:
+    async def _end_cancelled_queued(self, s, task: Task, *, only_from: str | None = None) -> bool:
         """A cancelled step that never runs again (cancelled while queued or in a retry backoff): CANCELLED,
         the `completed` event, the critical-path warning for the edits of its earlier attempts, and its
-        cancel / edit bookkeeping dropped."""
+        cancel / edit bookkeeping dropped. ``only_from``: the row ends only while its status is still that
+        one (one conditional write: a Resume or a pickup during the awaits here wins), else nothing is
+        written or sent and the answer is False."""
         task_id = task.id
         self._cancelled.discard(task_id)
         edits = self._run_edits.pop(task_id, None)
         self._run_ctx.pop(task_id, None)
         if edits:
             await self._emit_critical_paths(task_id, {"edit_calls": edits}, self._emit_offline_for(task_id))
-        self._fold_spent(task)
-        task.status = Status.CANCELLED
-        task.completed_at = _now()
-        await s.commit()
+        if only_from is None:
+            self._fold_spent(task)
+            task.status = Status.CANCELLED
+            task.completed_at = _now()
+            await s.commit()
+        else:
+            # the fold worked out from the read, written only with the status change (the object untouched:
+            # an autoflush would write it whatever the status)
+            rec = task.recovery
+            spent = self._spent_before(rec)
+            values = {"status": Status.CANCELLED, "completed_at": _now()}
+            if isinstance(rec, dict) and "spent_before" in rec:
+                values["recovery"] = {**rec, "spent_before": 0.0}
+            if spent > 0:
+                values["total_cost_usd"] = (task.total_cost_usd or 0.0) + spent
+            res = await s.execute(update(Task).where(Task.id == task_id, Task.status == only_from)
+                                  .values(**values).execution_options(synchronize_session=False))
+            await s.commit()
+            if not res.rowcount:
+                return False
         await broker.publish(
             task_id, {"seq": 0, "type": "completed", "payload": {"status": Status.CANCELLED}}
         )
@@ -421,6 +439,7 @@ class WorkerManager:
             await guard_grants.after_task_finished(task_id, submit=self.submit)
         except Exception:  # noqa: BLE001
             pass
+        return True
 
     async def _retry_after(self, task_id, delay, priority, created_at) -> None:
         await asyncio.sleep(delay)
@@ -1225,14 +1244,15 @@ class WorkerManager:
         return v if math.isfinite(v) and v > 0 else 0.0
 
     @classmethod
-    def _fold_spent(cls, t: Task, extra: float | None = None) -> None:
+    def _fold_spent(cls, t: Task, extra: float | None = None) -> float:
         """At a step's end: its paused segments' cost (plus ``extra``, a segment not recorded yet) goes into
-        total_cost_usd, once (the record's ``spent_before`` becomes 0)."""
+        total_cost_usd, once (the record's ``spent_before`` becomes 0). Returns what was added."""
         spent = cls._spent_before(t.recovery) + (extra if extra and math.isfinite(extra) and extra > 0 else 0.0)
         if isinstance(t.recovery, dict) and "spent_before" in t.recovery:
             t.recovery = {**t.recovery, "spent_before": 0.0}
         if spent > 0:
             t.total_cost_usd = (t.total_cost_usd or 0.0) + spent
+        return spent
 
     @staticmethod
     async def _usage_est(task_id: str) -> float:
@@ -1292,11 +1312,27 @@ class WorkerManager:
                                spent_before=self._spent_before(t.recovery) + segment)
                 await s.commit()
         if not cancelled:
+            cancelled = await self._end_if_cancelled_paused(task_id)
+        if not cancelled:
             await emit("paused", {"at": record["at"], "why": PAUSE_WHY, "in_flight": len(record["in_flight"])})
         self._usage_spool.pop(task_id, None)
         self._run_ctx.pop(task_id, None)
         self._run_edits.pop(task_id, None)
         self._pausing.discard(task_id)
+
+    async def _end_if_cancelled_paused(self, task_id: str) -> bool:
+        """Cancel landed while a paused row was being committed (its read saw the row still `running`, so it
+        ended nothing and only its mark is left): the row ends cancelled now, only while it is `paused`.
+        True when it was ended here."""
+        if task_id not in self._cancelled:
+            return False
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            # the mark checked again after the read: whoever drops it first ends the row (cancel() too)
+            if t is None or t.status != Status.PAUSED or task_id not in self._cancelled:
+                return False
+            self._pausing.discard(task_id)
+            return await self._end_cancelled_queued(s, t, only_from=Status.PAUSED)
 
     async def _park_if_paused(self, task_id: str) -> bool:
         """On pickup: a paused step, one a person is pausing, or a step of a held run stays (or becomes)
@@ -1378,6 +1414,8 @@ class WorkerManager:
                         t.resume_session_id = session_id
                     t.status = Status.QUEUED
                 await s.commit()
+        if held and await self._end_if_cancelled_paused(task_id):
+            return "cancelled"
         if held:
             try:
                 await self._emit_offline(task_id, "paused", {"at": record["at"], "why": PAUSE_WHY,
@@ -2558,7 +2596,16 @@ class WorkerManager:
                 task.num_turns = num_turns
             if total_cost_usd is not None:
                 task.total_cost_usd = total_cost_usd
-            self._fold_spent(task)  # what its paused segments cost
+            paused_cost = self._fold_spent(task)  # what its paused segments cost
+            if paused_cost:
+                # its usage row too, in the same commit (once): this run's figure (stored above; none when it
+                # ended before claude started) + the paused segments, as the step's total
+                row = await s.get(TaskUsage, task_id)
+                if row is not None:
+                    this_run = (total_cost_usd if total_cost_usd is not None
+                                else tracker.est_cost_usd if tracker is not None else 0.0)
+                    row.est_cost_usd = (this_run or 0.0) + paused_cost
+                    row.updated_at = _now()
             if duration_ms is not None:
                 task.duration_ms = duration_ms
             if input_tokens is not None:

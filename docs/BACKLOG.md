@@ -6,15 +6,8 @@ When an item is done, delete it here in the same pull request.
 
 ## 1. Now: small fixes left over from recent work
 
-From pause and resume (PR #42):
-- [ ] A Cancel that lands while a paused step's row is being saved can still leave that step stuck as "paused" (a very short window).
-- [ ] For one moment right after Resume, a run with side-by-side steps doesn't count the resumed steps' spending limits when it checks the budget.
-- [ ] A resumed step's usage row shows only what it spent since Resume (the step total and run budget are right).
-- [ ] Pause then Resume pressed almost at once (only possible through the API, not the screen) can let the pause's clean-up act on the resumed run.
-
 From project builds (PR #41):
 - [ ] Small screen polish on the build page and Home, stopped/cancelled box states, untested header buttons.
-- [ ] Retry on a build's run that hasn't failed answers 400 before the 409 "use Try again on the build page".
 
 ## 2. Next: features
 
@@ -37,6 +30,7 @@ From project builds (PR #41):
 Workflow runs and checks:
 - [ ] Side-by-side agents in one step can together go over the spending limit (5c).
 - [ ] A raise of exactly one cent can be refused (rounding) (5c).
+- [ ] A cancelled step that had been paused and resumed shows only its last part's cost on its usage row (the step total is right).
 - [ ] An old failure reason stays after cancelling a run that was waiting on its budget (5c).
 - [ ] An exported fix-it agent is saved as an id, so importing on another server fails (5c).
 - [ ] `{{prev}}` and `{{stageN.name}}` can carry check summaries across projects (5a, 5c).
