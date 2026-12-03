@@ -263,6 +263,12 @@ skipped several releases runs each of them in turn. **Take your usual database b
 first** whenever an entry names a migration. The server must stay a single process (no
 `--workers`, no replicas). Each entry links to its feature section for the details.
 
+### Migration 0029: a build from a saved workflow
+
+- **Migration `0029`** adds four columns to `project_builds` (`source_workflow_id`, `source_name`, `source_stages`,
+  `source_budget_usd`): the saved workflow a build was started from and the build's copy of it. Take a backup first.
+  It changes no existing rows. See [Project builds](#project-builds).
+
 ### Migration 0028: pause a run
 
 - **Migration `0028`** adds three columns to `workflow_runs` (`held_by_id`, `held_by_name`, `held_at`) and a task
@@ -1855,7 +1861,10 @@ run. See [Workflow run control](#workflow-run-control).
 ### Choices at the start
 
 - **What kind of change:** **Planned change** (default), **Software change** or **UI change**: the built-in
-  workflows of the same names. Saved custom workflows are not offered yet.
+  workflows of the same names. Or **One of your saved workflows**: every milestone runs through a copy of it taken
+  at Start (its agents and prompts as written, its checks on the build's project, a check named `Test` runs the
+  build's test command), so later edits to the workflow, or deleting it, don't change the build; at least one of
+  its steps must use `{{input}}`, where the milestone's text goes.
 - **Stop for me:** *Only at the plan and the end*, *After every milestone* (default), or *At every approval step*.
 - **Spending limit** (optional). The build waits when it is reached; each milestone's run limit is fixed when it
   starts, to the lesser of the workflow's limit and what is left.
