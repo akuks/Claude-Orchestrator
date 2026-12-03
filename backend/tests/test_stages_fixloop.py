@@ -534,6 +534,36 @@ def test_stale_result_of_old_handout_dropped(fakes):
     asyncio.run(go())
 
 
+def test_cancel_while_fix_held_on_budget_keeps_only_the_cancel_reason(fakes):
+    fakes.script["pytest -q"] = [FAIL("t")]
+
+    async def go():
+        pid = await _project()
+        a = await _agent(pid, cap=5.0)
+        dev = await _agent(pid)
+        rid = await _make_run([
+            {"name": "Dev", "items": [{"agent": dev.name, "prompt": "do"}]},
+            gate(pid, a.name),
+        ], [pid], budget=1.0)
+        r = WorkflowRunner(FakeWorker(), 999)
+        await r.start_run(rid)
+        (dev_task,) = await _tasks(rid, 0)
+        await _end_task(dev_task.id, cost=1.0)
+        await r._advance(rid)
+        await settle(r)
+        st = (await _run(rid)).stage_state["1"]
+        assert st["status"] == "budget" and st.get("fail_reason")
+        assert await r.cancel_run(rid)
+        await settle(r)
+        run = await _run(rid)
+        st = run.stage_state["1"]
+        assert run.status == "failed"
+        assert st["status"] == "failed" and st["reason"] == "cancelled"
+        assert "fail_reason" not in st and "budget_reserve" not in st
+
+    asyncio.run(go())
+
+
 def test_budget_held_fix_resumes_as_fix_task(fakes):
     fakes.script["pytest -q"] = [FAIL("t"), oc()]
 

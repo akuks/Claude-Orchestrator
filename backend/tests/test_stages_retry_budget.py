@@ -416,6 +416,27 @@ def test_raise_refused_on_inactive_run(no_tick):
     asyncio.run(go())
 
 
+def test_cancel_while_held_on_budget_clears_the_budget_reason(no_tick):
+    """A run waiting on its budget, then cancelled: the step shows only the cancel reason."""
+    async def go():
+        a = await _agent()
+        rid = await _make_run([stage(a), stage(a, name="Next")], budget=1.0)
+        r = WorkflowRunner(FakeWorker(), 999)
+        await r.start_run(rid)
+        await _set(rid, 0, Status.COMPLETED, cost=1.0)
+        await r._advance(rid)
+        run = await _run(rid)
+        assert run.status == "paused" and run.stage_state["1"]["status"] == "budget"
+        assert await r.cancel_run(rid)
+        run = await _run(rid)
+        assert run.status == "failed"
+        st = run.stage_state["1"]
+        assert st["status"] == "failed" and st["reason"] == "cancelled"
+        assert "budget_reserve" not in st and "fail_reason" not in st
+
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("raise_first", [True, False])
 def test_raise_racing_cancel_cancel_wins(no_tick, raise_first):
     async def go():
