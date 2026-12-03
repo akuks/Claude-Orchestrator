@@ -2819,9 +2819,9 @@ are, treat what they show as unconfirmed. Tick them off on your first live runs.
     the middle of a milestone and check that the build carries on without starting that milestone twice.
     ([Project builds](#project-builds))
 20. **Pause and resume:** pause a run with real agents mid-step and mid-check, and look at the project's processes
-    (the step's `claude` should be stopped, not killed); resume and check that each agent carries on in its own
-    conversation, and that a step whose conversation cannot be continued starts a new one and says so in the run
-    log. Also pause and resume a running build, and stop and restart the server while a run is paused.
+    (the step's `claude` and the tools it started should be gone, its step marked paused, not failed); resume and
+    check that each agent carries on in its own conversation, and that a step whose conversation cannot be
+    continued starts a new one and says so in the run log. Also pause and resume a running build, and stop and restart the server while a run is paused.
     ([Workflow run control](#workflow-run-control))
 
 ---
