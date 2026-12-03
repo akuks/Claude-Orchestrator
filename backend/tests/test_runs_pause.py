@@ -324,6 +324,44 @@ def test_pause_stops_agent_tasks_and_resume_queues_them_again(fakes, agents):
     asyncio.run(go())
 
 
+def test_resume_right_after_pause_waits_for_the_pause_to_finish(fakes, agents):
+    """Backlog D: Resume landing while Pause's after-lock part (stopping tasks) is still at work waits for it:
+    the pause never stops a task of the resumed run, so every step ends queued again with the run not held."""
+    a, b = agents
+
+    class SlowPause(FakeWorker):
+        def __init__(self):
+            super().__init__()
+            self.gate = asyncio.Event()
+            self.in_pause = asyncio.Event()
+
+        async def pause(self, tid):
+            self.in_pause.set()
+            await self.gate.wait()
+            await super().pause(tid)
+
+    async def go():
+        rid = await _make_run([{"name": "Dev", "items": [{"agent": a, "prompt": "x"}, {"agent": b, "prompt": "y"}]}])
+        w = SlowPause()
+        r = WorkflowRunner(w, 999)
+        await r.start_run(rid)
+        task_ids = [t.id for t in await _tasks(rid, 0)]
+        await _set_tasks(rid, 0, Status.RUNNING)
+        pausing = asyncio.create_task(r.pause_run(rid, ANN))
+        await asyncio.wait_for(w.in_pause.wait(), 5)
+        resuming = asyncio.create_task(r.resume_run(rid, ANN))
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+        assert is_held(await _run(rid)) and not resuming.done()  # Resume waits for Pause
+        w.gate.set()
+        await asyncio.wait_for(asyncio.gather(pausing, resuming), 5)
+        assert not is_held(await _run(rid))
+        assert sorted(w.resumed) == sorted(task_ids)
+        assert {t.status for t in await _tasks(rid, 0)} == {Status.QUEUED}
+
+    asyncio.run(go())
+
+
 def test_pause_twice_and_pause_finished_are_refused(fakes, agents):
     async def go():
         r = WorkflowRunner(FakeWorker(), 999)
