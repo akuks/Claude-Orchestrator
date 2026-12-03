@@ -328,18 +328,25 @@ export default function BuildPage({ id, user, projects = [] }) {
         />
       )}
 
-      {build.status === 'paused' && ms.some((m) => m.status === 'running' && m.run_id) && (
+      {build.run_hold && (
         <Alert
           className="co-bld-banner"
           type="info"
           showIcon
-          data-testid="pause-run-note"
-          message="The milestone that is already running carries on"
+          data-testid="run-hold-note"
+          message={`Its current run is paused by ${build.run_hold.by_name}`}
           description={
-            <span>
-              Pausing the build only stops the next milestone from starting. To stop the running one as well, open its run and
-              stop it there. <a href={runLink(ms.find((m) => m.status === 'running' && m.run_id).run_id)}>Open the run</a>
-            </span>
+            <div>
+              <div>Nothing in it is running or spending.</div>
+              <Space wrap style={{ marginTop: 10 }}>
+                {canAct && (
+                  <Button size="small" type="primary" data-testid="resume-run" loading={busy} onClick={() => run(async () => { await api.resumeWorkflowRun(build.run_hold.run_id); return api.getBuild(id) })}>
+                    Resume the run
+                  </Button>
+                )}
+                <a href={runLink(build.run_hold.run_id)}>Open the run</a>
+              </Space>
+            </div>
           }
         />
       )}
