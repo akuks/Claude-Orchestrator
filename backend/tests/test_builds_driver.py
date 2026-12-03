@@ -646,6 +646,169 @@ def test_paused_build_records_the_run_but_starts_nothing():
     asyncio.run(go())
 
 
+# ---- a person's pause on the milestone run (spec C2/C3) ----------------------------------
+
+
+class HoldWorker(FakeWorker):
+    """FakeWorker that pauses and resumes tasks the way the real worker's rows end up."""
+
+    def __init__(self):
+        super().__init__()
+        self.paused = []
+
+    async def pause(self, tid):
+        self.paused.append(tid)
+        async with SessionLocal() as s:
+            t = await s.get(Task, tid)
+            if t.status in (Status.QUEUED, Status.RUNNING):
+                t.status = Status.PAUSED
+            await s.commit()
+
+    async def resume_paused(self, tid):
+        async with SessionLocal() as s:
+            t = await s.get(Task, tid)
+            if t.status != Status.PAUSED:
+                return False
+            t.status = Status.QUEUED
+            await s.commit()
+        await self.submit(tid, 0, None)
+        return True
+
+
+def _hold_runner():
+    return WorkflowRunner(HoldWorker(), 999)
+
+
+async def _user(uid):
+    async with SessionLocal() as s:
+        return await s.get(User, uid)
+
+
+async def _run(rid) -> WorkflowRun:
+    async with SessionLocal() as s:
+        return await s.get(WorkflowRun, rid)
+
+
+def test_driver_never_approves_a_held_run(client):
+    async def go():
+        r = _hold_runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann, plan=PLAN1, template="planned", stop_mode="ends")
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        await _work(r, rid)  # the run reaches "Approve plan"
+        assert _waiting_approval(await _run(rid)) == [1]
+        await r.pause_run(rid, await _user(bob))
+        for _ in range(3):
+            await driver.tick_builds(r)
+        run, b = await _run(rid), await _b(bid)
+        assert _waiting_approval(run) == [1] and wr.is_held(run)
+        assert not any("Approve plan" in t and "approved by" in t for t in _texts(b) + _texts(run))
+        assert b.status == "running"
+
+    asyncio.run(go())
+
+
+def test_driver_approval_racing_a_hold_is_refused(client):
+    """The approval the driver collected is refused when the run is held before it is sent."""
+    async def go():
+        r = _hold_runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann, plan=PLAN1, template="planned", stop_mode="ends")
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        await _work(r, rid)
+        real = driver._step
+
+        async def step_then_hold(build_id):
+            out = await real(build_id)
+            await r.pause_run(rid, await _user(bob))
+            return out
+
+        driver._step = step_then_hold
+        try:
+            await driver.drive(r, bid)
+        finally:
+            driver._step = real
+        run, b = await _run(rid), await _b(bid)
+        assert _waiting_approval(run) == [1] and not any("Approve plan" in t and "approved by" in t for t in _texts(b))
+
+    asyncio.run(go())
+
+
+def test_run_paused_directly_keeps_the_build_running_and_starts_nothing_new(client):
+    async def go():
+        r = _hold_runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann)
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        assert await _run_tasks(rid)
+        await r.pause_run(rid, await _user(bob))
+        for _ in range(3):
+            await driver.tick_builds(r)
+            await r._advance(rid)
+        b = await _b(bid)
+        assert b.status == "running" and b.milestones[0]["status"] == "running" and b.milestones[0]["run_id"] == rid
+        assert [x.id for x in await _runs(bid)] == [rid] and not await _run_tasks(rid)
+        assert wr.is_held(await _run(rid))
+
+    asyncio.run(go())
+
+
+def test_build_pause_holds_the_run_and_resume_lets_it_go():
+    async def go():
+        r = _hold_runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann)
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        tasks = await _run_tasks(rid)
+        await svc.apply_effects(await _act(bid, bob, svc.pause), r.worker, r)
+        run = await _run(rid)
+        assert wr.is_held(run) and run.held_by_id == bob and set(t.id for t in tasks) <= set(r.worker.paused)
+        await svc.apply_effects(await _act(bid, ann, svc.resume), r.worker, r)
+        assert not wr.is_held(await _run(rid)) and (await _b(bid)).status == "running"
+
+    asyncio.run(go())
+
+
+def test_run_resumed_while_build_paused_does_not_start_the_next_milestone():
+    async def go():
+        r = _hold_runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann)
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        await svc.apply_effects(await _act(bid, bob, svc.pause), r.worker, r)
+        assert wr.is_held(await _run(rid))
+        await r.resume_run(rid, await _user(ann))
+        b = await _pump(r, bid, lambda b: b.milestones[0]["status"] == "done")
+        assert b.status == "paused" and b.milestones[1]["status"] == "pending"
+        assert [x.id for x in await _runs(bid)] == [rid]
+
+    asyncio.run(go())
+
+
+def test_needs_you_is_empty_for_a_held_run(client):
+    async def go():
+        r = _hold_runner()
+        pid, ann, bob = await _world()
+        bid = await _to_running(r, pid, ann, plan=PLAN1, template="planned", stop_mode="every_approval")
+        await driver.tick_builds(r)
+        rid = (await _runs(bid))[0].id
+        await _work(r, rid)
+        await driver.tick_builds(r)
+        assert [x["kind"] for x in client.get(f"/builds/{bid}").json()["needs_you"]] == ["approval_step"]
+        await r.pause_run(rid, await _user(bob))
+        got = client.get(f"/builds/{bid}").json()
+        assert got["needs_you"] == []
+        assert got["run_hold"]["run_id"] == rid and got["run_hold"]["by_id"] == bob
+        assert got["run_hold"]["by_name"] == "Bob"
+
+    asyncio.run(go())
+
+
 def test_cancel_cancels_the_active_run():
     async def go():
         r = _runner()

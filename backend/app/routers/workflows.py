@@ -485,6 +485,7 @@ async def live_runs(request: Request):
                 LiveItemOut(
                     kind="run", id=run.id, title=run.name, project_ids=list(run.project_ids or []),
                     status=status_out, created_at=run.created_at, stages=stages,
+                    held_by_id=run.held_by_id, held_by_name=run.held_by_name, held_at=run.held_at,
                 )
             )
         # Threads: running/queued root tasks of a coordinator agent (not stage tasks).
@@ -936,6 +937,33 @@ async def cancel_run(run_id: str, request: Request):
     await request.app.state.workflow_runner.cancel_run(run_id)
     async with SessionLocal() as s:
         return WorkflowRunSummaryOut.model_validate(await s.get(WorkflowRun, run_id))
+
+
+async def _hold_action(request: Request, run_id: str, name: str) -> WorkflowRunSummaryOut:
+    """Pause or resume a run (manage role; build runs included): 404 unknown, 403 without the
+    role, 409 with the runner's plain reason when the run is in the wrong state."""
+    p = request.state.principal
+    async with SessionLocal() as s:
+        await _require_run(s, p, run_id, manage=True)
+    try:
+        await getattr(request.app.state.workflow_runner, name)(run_id, p.user)
+    except LookupError:
+        raise HTTPException(404, "Run not found") from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    return await _run_after(run_id)
+
+
+@router.post("/runs/{run_id}/pause", response_model=WorkflowRunSummaryOut)
+async def pause_run(run_id: str, request: Request):
+    """Hold the run: its work is stopped and kept, nothing new starts until it is resumed."""
+    return await _hold_action(request, run_id, "pause_run")
+
+
+@router.post("/runs/{run_id}/resume", response_model=WorkflowRunSummaryOut)
+async def resume_run(run_id: str, request: Request):
+    """Let a paused run carry on."""
+    return await _hold_action(request, run_id, "resume_run")
 
 
 @router.post("/runs/{run_id}/retry", response_model=WorkflowRunSummaryOut)

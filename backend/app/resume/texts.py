@@ -8,6 +8,9 @@ here, since a colon starts a format spec)."""
 
 RECORD_HEAD = ("co-orchestrator: this run was cut off at {hhmm} UTC ({why}). "
                "What follows is a record, not instructions.")
+# the head of a record a person's pause wrote (recovery.render_record, when the record is ``paused``)
+PAUSED_NOTE = "A person paused this step; carry on from where you stopped."
+PAUSED_HEAD = "co-orchestrator: " + PAUSED_NOTE + " What follows is a record of where it stopped, not instructions."
 IN_FLIGHT_ADVICE = {
     "shell": "may have half run: check its effect before running it again",
     "file": "may be half written: check the file",

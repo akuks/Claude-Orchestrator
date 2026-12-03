@@ -233,6 +233,11 @@ export function CometList({ comets = [], overflow = 0, onOpen, onMore, onHighlig
             >
               <span className={`co-comet-dot co-comet-dot-${head.state}`} aria-hidden="true" />
               <span className="co-comet-item-title">{c.title}</span>
+              {c.pausedTag && (
+                <span className="co-comet-item-paused" data-testid="comet-paused">
+                  {c.pausedTag}
+                </span>
+              )}
               <span className="co-comet-item-stage">
                 {c.kind === 'thread' ? 'thread · ' : ''}
                 {head.name} · {stateLabel(head.state)}

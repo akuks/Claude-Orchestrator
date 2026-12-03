@@ -111,6 +111,10 @@ export function layoutComets(items, { max = MAX_COMETS } = {}) {
       kind: item.kind,
       title: item.title,
       status: item.status,
+      // a run a person paused (Home's "Paused by ..." tag)
+      held_at: item.held_at || null,
+      held_by_id: item.held_by_id || null,
+      held_by_name: item.held_by_name || null,
       stars,
       headIndex: headIndexOf(stars),
     }

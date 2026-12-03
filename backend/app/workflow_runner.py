@@ -53,6 +53,7 @@ the stage's {{prev}} text for gate and approval stages.
 
 import asyncio
 import logging
+import math
 import os
 import re
 import uuid
@@ -98,6 +99,11 @@ SLOT_STATES = ("running", "waiting", "fixing")  # a gate waiting for "Allow" doe
 RESERVE_WORDS = "Waiting for other steps to finish so the spending limit is not passed."
 BUDGET_MIN = 0.01  # below this remainder a capped run pauses instead of starting work
 BUDGET_MAX = 10000.0
+# A person's pause (the run's hold, stored apart from status: the app's own "paused" means waiting on it)
+PAUSE_ALREADY = "This run is already paused."
+PAUSE_FINISHED = "This run has already finished."
+RESUME_NOT_PAUSED = "This run is not paused."
+HELD_REFUSED = "This run is paused by a person."
 
 log = logging.getLogger(__name__)
 
@@ -264,13 +270,26 @@ async def _stage_outputs(s, run: WorkflowRun, up_to_stage: int,
 
 
 async def _spent(s, run) -> float:
-    """Sum of total_cost_usd over every task of the run (every attempt); None counts as 0."""
+    """Sum of total_cost_usd over every task of the run (every attempt); None counts as 0. A step not done
+    yet (paused, or resumed and running) adds what its paused segments cost (its record's ``spent_before``,
+    folded into its total_cost_usd when it ends)."""
     v = (
         await s.execute(
             select(func.coalesce(func.sum(Task.total_cost_usd), 0.0)).where(Task.workflow_run_id == run.id)
         )
     ).scalar()
-    return float(v or 0.0)
+    held = (await s.execute(select(Task.recovery).where(
+        Task.workflow_run_id == run.id, Task.status.in_(list(Status.BUSY)), Task.recovery.is_not(None)))
+    ).scalars().all()
+    return float(v or 0.0) + sum(_spent_before(rec) for rec in held)
+
+
+def _spent_before(rec) -> float:
+    try:
+        v = float(rec.get("spent_before") or 0) if isinstance(rec, dict) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    return v if math.isfinite(v) and v > 0 else 0.0
 
 
 async def _budget_ok(s, run) -> tuple[bool, float | None, float | None]:
@@ -538,11 +557,21 @@ def _settle_soon(run_id: str) -> None:
         log.exception("workflow runner: settling the decision track record of run %s failed", run_id)
 
 
+def is_held(run) -> bool:
+    """True while a person's pause holds the run: the runner starts nothing for it."""
+    return run is not None and run.held_at is not None
+
+
+def _clear_hold(run) -> None:
+    run.held_by_id = run.held_by_name = run.held_at = None
+
+
 def _fail_run(run, why: str = "the run failed", release: bool = True) -> None:
-    """Every failure of a run goes through here: the run is failed, its early approvals are
-    dropped (with a log line) and its project check locks are let go (cancel lets go only
-    after the gate's process is killed)."""
+    """Every failure of a run goes through here: the run is failed (a person's hold ends with
+    it), its early approvals are dropped (with a log line) and its project check locks are let
+    go (cancel lets go only after the gate's process is killed)."""
     run.status = RUN_FAILED
+    _clear_hold(run)
     _drop_ahead(run, why)
     if release:
         # A gate of another branch whose command is still in flight keeps its lock until the
@@ -579,12 +608,13 @@ def release_project_locks(run_id: str, i: int | None = None, keep_in_flight: boo
 
 async def _owner_live(s, owner: tuple[str, int]) -> bool:
     """True while the owning run is active and its gate stage still runs or fixes its checks.
-    Anything else is a lock nobody let go of (a missed path): free."""
+    Anything else is a lock nobody let go of (a missed path): free. A run a person paused
+    never keeps its folder from others."""
     if owner in _IN_FLIGHT:
         return True  # its process may still be running (a cancel kills it after the commit)
     rid, j = owner
     run = await s.get(WorkflowRun, rid)
-    if run is None or run.status not in ACTIVE_RUN or not (0 <= j < len(run.stages or [])):
+    if run is None or run.status not in ACTIVE_RUN or not (0 <= j < len(run.stages or [])) or is_held(run):
         return False
     st = get_state(run, j)
     if st.get("status") in LOCK_HOLDING:
@@ -628,6 +658,44 @@ def _lock_hold(run, i: int, st: dict) -> None:
     _put_state(run, i, st)
     if run.status == RUN_PAUSED:
         run.status = RUN_RUNNING
+
+
+def _fixer_waits(st: dict) -> bool:
+    """A gate whose paused fix task waits for the folder's lock after Resume (`fixer_wait`; not a fix
+    round not started yet, nor a gate run after a fix, which keep their own lock waits)."""
+    return bool(st.get("fixer_wait")) and bool(st.get("fix_task"))
+
+
+def _fixer_back(st: dict) -> dict:
+    """Out of the fixer's lock wait: fixing again, with the stage's failure reason back."""
+    back = {k: v for k, v in st.items() if k not in ("lock_wait", "fail_reason", "fixer_wait")}
+    back.update(status="fixing", reason=st.get("fail_reason"))
+    return back
+
+
+async def _fixers_locked(s, run, tids: list) -> list:
+    """The paused tasks that may be queued again now. A gate's fix task works in the folder, so it
+    takes the project's check lock first (a pause let it go): busy -> its stage is held for the
+    lock (fix task kept, parked) and it is left out until the lock is free."""
+    out = []
+    for tid in tids:
+        i = next((j for j in range(len(run.stages or [])) if _kind(run, j) == "gate"
+                  and get_state(run, j).get("fix_task") == tid), None)
+        st = get_state(run, i) if i is not None else {}
+        waiting = st.get("status") == "held" and bool(st.get("lock_wait")) and _fixer_waits(st)
+        if i is None or not (st.get("status") == "fixing" or waiting):
+            out.append(tid)
+            continue
+        stage = run.stages[i]
+        project = await s.get(Project, stage.get("project")) if stage.get("project") else None
+        if (project is None or not (project.directory or "").strip()
+                or await _take_project_lock(s, project.directory, run.id, i)):
+            if waiting:
+                _put_state(run, i, _fixer_back(st))
+            out.append(tid)
+        elif not waiting:
+            _lock_hold(run, i, {**st, "fail_reason": st.get("reason"), "fixer_wait": True})
+    return out
 
 
 class _NeedPreflight(Exception):
@@ -873,6 +941,7 @@ class _Post:
     fixes: list = field(default_factory=list)  # _Fix to start outside the lock
     need: "_NeedPreflight | None" = None  # a step start that needs a pre-flight answer
     failed: bool = False  # the run failed in this pass: stop the other branches
+    resumes: list = field(default_factory=list)  # paused task ids to queue again (the hold is gone)
 
 
 @dataclass
@@ -931,6 +1000,8 @@ class WorkflowRunner:
         # Runs a gate failed while another step was in flight (7b): the gate's task stops the
         # others when it ends. A plain line run never has another step in flight.
         self._stop_after_gate: set[str] = set()
+        # The worker writes a paused step's "started a new conversation" on the run's log (C1).
+        worker.run_note = self.note
 
     async def start(self):
         self._task = asyncio.create_task(self._loop())
@@ -983,6 +1054,9 @@ class WorkflowRunner:
     async def _run_post(self, run_id: str, post: "_Post | None") -> None:
         if not post:
             return
+        if not post.failed:
+            for tid in post.resumes:
+                await self._resume_task(tid)
         await self._submit(post.results)
         for i, handout in post.spawns:
             self._spawn_gate(run_id, i, handout)
@@ -1019,7 +1093,7 @@ class WorkflowRunner:
                     await s.execute(
                         select(Task.id).where(
                             Task.workflow_run_id == run.id,
-                            Task.status.in_(list(Status.ACTIVE)),
+                            Task.status.in_([*Status.ACTIVE, Status.PAUSED]),
                         )
                     )
                 ).scalars().all()
@@ -1042,6 +1116,113 @@ class WorkflowRunner:
             except Exception:
                 pass
         return True
+
+    async def pause_run(self, run_id: str, user) -> None:
+        """A person's pause: the run is held (who, when); every gate command in flight is killed
+        without a row or a failed try (its stage waits with a new hand-out, so a late result is
+        dropped); every queued or running task (gate fix tasks too) is stopped by the worker,
+        kept with its session, never failed; the run's project locks are let go. Steps waiting
+        for a person (approval, allowance, budget, lock) stay as they are. LookupError for an
+        unknown run; ValueError(PAUSE_FINISHED | PAUSE_ALREADY)."""
+
+        async def fn(pre):
+            async with SessionLocal() as s:
+                run = await s.get(WorkflowRun, run_id)
+                if run is None:
+                    raise LookupError("run not found")
+                if run.status not in ACTIVE_RUN:
+                    raise ValueError(PAUSE_FINISHED)
+                if is_held(run):
+                    raise ValueError(PAUSE_ALREADY)
+                who = _user_name(user)
+                run.held_by_id = getattr(user, "id", None)
+                run.held_by_name = who[:200]  # (the column's size; a name can be a long email)
+                run.held_at = _now()
+                stopped = set()
+                for i in range(len(run.stages or [])):
+                    st = get_state(run, i)
+                    if _kind(run, i) == "gate" and st.get("status") in GATE_LIVE:
+                        st.update(status="waiting", handout=uuid.uuid4().hex, reason=None)
+                        _put_state(run, i, st)
+                        stopped.add(i)
+                rows = (await s.execute(select(Task.id, Task.stage_index).where(
+                    Task.workflow_run_id == run.id,
+                    Task.status.in_([Status.QUEUED, Status.RUNNING])))).all()
+                tids = [tid for tid, _ in rows]
+                stopped |= {j for _, j in rows if j is not None and 0 <= j < len(run.stages or [])}
+                steps = ", ".join(_stage_name(run, j) for j in sorted(stopped)) or "none"
+                runlog.append(run, f"Paused by {who}",
+                              details=f"Stopped steps: {steps}; tasks: {', '.join(tids) or 'none'}")
+                await s.commit()
+                return tids
+
+        tids = await self._locked(run_id, fn)
+        await self._kill_gates(run_id, record=False)
+        for tid in tids:
+            try:
+                await self.worker.pause(tid)
+            except Exception:  # noqa: BLE001 - one task never stops the others' pause
+                log.exception("workflow runner: pausing task %s of run %s failed", tid, run_id)
+        # after the gates' processes are gone and the tasks (a fixer working in the folder) are stopping
+        release_project_locks(run_id)
+
+    async def resume_run(self, run_id: str, user) -> None:
+        """Clear a person's hold (whoever set it) and carry on: each paused task is queued again
+        to continue its own session, then the run advances (gates waiting are handed out again,
+        taking their project lock the normal way). A task still winding down from the pause is
+        queued by the next advance once the worker parks it. LookupError for an unknown run;
+        ValueError(RESUME_NOT_PAUSED | PAUSE_FINISHED)."""
+
+        async def fn(pre):
+            async with SessionLocal() as s:
+                run = await s.get(WorkflowRun, run_id)
+                if run is None:
+                    raise LookupError("run not found")
+                if run.status not in ACTIVE_RUN:
+                    raise ValueError(PAUSE_FINISHED)
+                if not is_held(run):
+                    raise ValueError(RESUME_NOT_PAUSED)
+                who = _user_name(user)
+                by = run.held_by_name
+                _clear_hold(run)
+                paused = list((await s.execute(select(Task.id).where(
+                    Task.workflow_run_id == run.id, Task.status == Status.PAUSED))).scalars().all())
+                tids = await _fixers_locked(s, run, paused)
+                waiting = [tid for tid in paused if tid not in tids]
+                details = f"Tasks queued again: {', '.join(tids) or 'none'}"
+                if waiting:
+                    details += f"; waiting for the project's checks: {', '.join(waiting)}"
+                if by and by != who:
+                    details = f"Paused by {by}. {details}"
+                runlog.append(run, f"Resumed by {who}", details=details)
+                await s.commit()
+                return tids
+
+        tids = await self._locked(run_id, fn)
+        for tid in tids:
+            await self._resume_task(tid)
+        await self._advance(run_id)
+
+    async def _resume_task(self, tid: str) -> None:
+        """Queue a paused task again. False from the worker (still winding down) is not an error:
+        once it is parked the next advance queues it."""
+        try:
+            await self.worker.resume_paused(tid)
+        except Exception:  # noqa: BLE001 - the next advance tries again
+            log.exception("workflow runner: resuming task %s failed", tid)
+
+    async def note(self, run_id: str, text: str, details: str | None = None) -> None:
+        """A line on the run's log, under the run lock (the worker's run_note)."""
+
+        async def fn(pre):
+            async with SessionLocal() as s:
+                run = await s.get(WorkflowRun, run_id)
+                if run is None:
+                    return
+                runlog.append(run, text, details=details)
+                await s.commit()
+
+        await self._locked(run_id, fn)
 
     async def retry_run(self, run_id: str) -> bool:
         """Re-run the failed step(s) as a new attempt and continue the run: every step that
@@ -1096,11 +1277,16 @@ class WorkflowRunner:
             Task.stage_attempt == _attempt(run, j)))).scalars().all()
         return bool(rows) and all(x == Status.COMPLETED for x in rows)
 
-    async def approve_stage(self, run_id: str, i: int, user) -> None:
+    async def approve_stage(self, run_id: str, i: int, user, refuse_held: bool = False) -> None:
+        """Approve approval step i. On a run a person paused the approval is recorded and the run
+        carries on only at Resume; with `refuse_held` (the build driver) it is refused instead."""
+
         async def fn(pre):
             async with SessionLocal() as s:
                 run, st = await self._decision_target(s, run_id, i, "approval", "waiting_approval",
                                                       "this step is not waiting for approval")
+                if refuse_held and is_held(run):
+                    raise ValueError(HELD_REFUSED)
                 who = _user_name(user)
                 name = _stage_name(run, i)
                 st.update(status="approved", decided_by=who, decided_at=_iso(), finished_at=_iso(),
@@ -1305,7 +1491,8 @@ class WorkflowRunner:
                 _put_state(run, i, st)
                 runlog.append(run, f"{_label(run, i)} allowed")
                 await s.commit()
-                return None if full else st.get("handout")
+                # a run a person paused: recorded; the gate runs at Resume
+                return None if full or is_held(run) else st.get("handout")
 
         handout = await self._locked(run_id, fn)
         self._spawn_gate(run_id, i, handout)
@@ -1403,8 +1590,9 @@ class WorkflowRunner:
                 done_agents = {j for j in range(len(stages)) if await self._finished_agent(s, run, j)}
                 stopped = {i for i in range(len(stages))
                            if i not in done_agents and _cancel_words(run, i, self._procs, who)}
+                # a step a person's pause stopped ends with the run too (Cancel ends a paused row)
                 rows = (await s.execute(select(Task.id, Task.stage_index, Task.stage_attempt).where(
-                    Task.workflow_run_id == run.id, Task.status.in_(list(Status.ACTIVE))))).all()
+                    Task.workflow_run_id == run.id, Task.status.in_([*Status.ACTIVE, Status.PAUSED])))).all()
                 tids = []
                 for tid, j, att in rows:
                     if j is None or not (0 <= j < len(stages)) or (att or 0) != _attempt(run, j):
@@ -1489,13 +1677,20 @@ class WorkflowRunner:
         A plain line run has one step in flight at a time and behaves exactly as before."""
         async with SessionLocal() as s:
             run = await s.get(WorkflowRun, run_id)
-            if run is None or run.status not in ACTIVE_RUN:
-                return None
+            if run is None or run.status not in ACTIVE_RUN or is_held(run):
+                return None  # a run a person paused: nothing starts, nothing moves on
             if not run.stages:
                 run.status = RUN_COMPLETED
                 await s.commit()
                 return None
             post = _Post()
+            # A step a pause stopped that is still parked once the hold is gone (it was winding
+            # down at Resume, or parked on pickup as Resume landed): queued again after the lock.
+            # Only a step's current attempt (a fix task carries its gate's): an older attempt's task stays put.
+            paused = (await s.execute(select(Task.id, Task.stage_index, Task.stage_attempt).where(
+                Task.workflow_run_id == run.id, Task.status == Status.PAUSED))).all()
+            post.resumes = await _fixers_locked(s, run, [
+                tid for tid, j, att in paused if j is None or (att or 0) == _attempt(run, j)])
 
             if run.status == RUN_PENDING:
                 # Claim the run atomically: start_run (request path) and the
@@ -1572,6 +1767,15 @@ class WorkflowRunner:
             if ok:
                 post.fixes.append(_Fix(i, st.get("handout"), int(st.get("fix_pending") or 0)))
             return
+        if kind == "gate" and status == "held" and st.get("lock_wait") and _fixer_waits(st):
+            # A paused fixer waiting for its folder (_fixers_locked): queued again once it has the lock.
+            t = await s.get(Task, st["fix_task"])
+            if t is not None and t.status == Status.PAUSED:
+                return
+            # its task ended meanwhile: back to fixing, followed as usual
+            st = _fixer_back(st)
+            _put_state(run, i, st)
+            status = "fixing"
         if kind == "gate" and status == "held" and st.get("lock_wait"):
             # Held for the project's check lock: hand the same hand-out out again once
             # the lock is free (the gate takes it before its next command).
@@ -1638,7 +1842,7 @@ class WorkflowRunner:
         statuses = [t.status for t in tasks]
         bad = any(x in (Status.FAILED, Status.CANCELLED) for x in statuses)
         if bad and self._auto_retry_due(run, i, st, statuses):
-            if not any(x in Status.ACTIVE for x in statuses):
+            if not any(x in Status.BUSY for x in statuses):  # a paused sibling is still in flight
                 _new_attempt(run, i, auto=True)  # no status now: _schedule starts it again
                 return
             bad = False  # wait for the siblings to end, then retry
@@ -1827,7 +2031,7 @@ class WorkflowRunner:
         first therefore wins: no task is created on a failed run."""
 
         def same(run, st) -> bool:
-            if run is None or run.status not in ACTIVE_RUN:
+            if run is None or run.status not in ACTIVE_RUN or is_held(run):
                 return False
             if not (0 <= fx.index < len(run.stages or [])) or stage_kind(run.stages[fx.index]) != "gate":
                 return False
@@ -2146,7 +2350,7 @@ class WorkflowRunner:
         # Phase 1: read and probe, no lock.
         async with SessionLocal() as s:
             run = await s.get(WorkflowRun, run_id)
-            if run is None or run.status not in ACTIVE_RUN or not (0 <= i < len(run.stages or [])):
+            if run is None or run.status not in ACTIVE_RUN or is_held(run) or not (0 <= i < len(run.stages or [])):
                 return None
             stage = run.stages[i]
             st = get_state(run, i)
@@ -2174,7 +2378,7 @@ class WorkflowRunner:
         async def fn(pre):
             async with SessionLocal() as s:
                 run = await s.get(WorkflowRun, run_id)
-                if run is None or run.status not in ACTIVE_RUN or not (0 <= i < len(run.stages or [])):
+                if run is None or run.status not in ACTIVE_RUN or is_held(run) or not (0 <= i < len(run.stages or [])):
                     return None
                 stage = run.stages[i]
                 st = get_state(run, i)

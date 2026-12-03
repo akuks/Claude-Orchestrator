@@ -693,6 +693,9 @@ class WorkflowRunSummaryOut(BaseModel):
     project_ids: list[str] = []
     budget_usd: Optional[float] = None
     created_by: Optional[str] = None  # who started the run (run page header)
+    held_by_id: Optional[str] = None
+    held_by_name: Optional[str] = None
+    held_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -745,6 +748,10 @@ class LiveItemOut(BaseModel):
     status: str
     created_at: datetime
     stages: list[LiveStageOut]
+    # a run a person paused (the "Paused by ..." tag); None for a thread or a run not held
+    held_by_id: Optional[str] = None
+    held_by_name: Optional[str] = None
+    held_at: Optional[datetime] = None
 
 
 # ---- Skill packs (Claude Code plugins) ------------------------------------

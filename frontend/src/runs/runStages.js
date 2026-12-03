@@ -2,7 +2,7 @@
 // backend's LiveStageOut (_stage_state in backend/app/routers/workflows.py),
 // so a run's stars look the same on Home and on its own page.
 
-const ACTIVE_TASK = new Set(['queued', 'running', 'awaiting_approval'])
+const ACTIVE_TASK = new Set(['queued', 'running', 'awaiting_approval', 'paused']) // paused: held with its run
 const ATTENTION = ['awaiting_approval', 'failed', 'running', 'queued']
 
 // statuses: the stage's (visible) task statuses; index: the stage; current:

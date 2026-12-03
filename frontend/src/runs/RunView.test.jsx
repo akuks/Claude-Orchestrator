@@ -7,6 +7,8 @@ vi.mock('../api', () => ({
     getWorkflowRun: vi.fn(),
     userDirectory: vi.fn(),
     cancelWorkflowRun: vi.fn(),
+    pauseWorkflowRun: vi.fn(),
+    resumeWorkflowRun: vi.fn(),
     retryWorkflowRun: vi.fn(),
     allowWorkflowGate: vi.fn(),
     approveWorkflowStage: vi.fn(),
@@ -26,7 +28,7 @@ vi.mock('../components/TaskDetail', () => ({
 
 import { api } from '../api'
 import RunView, { totalsLine } from './RunView'
-import { canManageRun, defaultTaskFor, failedStepIndex, earlierAttemptTasks, runStages, stageState, tasksOfStage } from './runStages'
+import { canManageRun, defaultTaskFor, failedStepIndex, earlierAttemptTasks, isTaskActive, runStages, stageState, tasksOfStage } from './runStages'
 
 const err = (status, msg = 'x') => Object.assign(new Error(msg), { status })
 const t = (id, stage_index, status, extra = {}) => ({ id, stage_index, status, title: id, ...extra })
@@ -402,6 +404,82 @@ describe('RunView', () => {
     expect(c.querySelector('[data-testid="run-paused"]').textContent).toContain('decide it in Approvals')
     expect(c.querySelector('[data-testid="run-stage-state"]').textContent).toBe('Waiting for approval')
     expect(c.querySelector('[data-testid="run-task-count"]')).not.toBeNull()
+  })
+})
+
+describe('RunView: pause and resume', () => {
+  let view
+  beforeAll(() => {
+    window.matchMedia ||= () => ({ matches: true, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} })
+  })
+  beforeEach(() => {
+    vi.clearAllMocks()
+    api.userDirectory.mockImplementation(async () => [{ id: 'u1', name: 'Asha', email: 'a@x.io' }])
+  })
+  afterEach(async () => {
+    await view?.unmount()
+    view = null
+  })
+  const mount = async () => {
+    view = await render(<RunView id="r1" user={{ id: 'u1', role: 'member' }} projects={[{ id: 'p1', name: 'Canonizer', my_role: 'contributor' }]} navigate={() => {}} />)
+    await flush()
+    await flush()
+    return view.container
+  }
+  const held = { held_by_id: 'u2', held_by_name: 'Ann', held_at: '2026-12-03T14:02:00Z' }
+
+  it('shows Pause on an active run and calls the API', async () => {
+    api.getWorkflowRun.mockImplementation(async () => ({ run: run(), tasks: [t('c', 1, 'running')] }))
+    api.pauseWorkflowRun.mockResolvedValue({})
+    const c = await mount()
+    expect(c.querySelector('[data-testid="run-resume"]')).toBeNull()
+    await act(async () => c.querySelector('[data-testid="run-pause"]').click())
+    await flush()
+    const ok = [...document.body.querySelectorAll('.ant-popconfirm button')].find((b) => b.classList.contains('ant-btn-primary'))
+    expect(document.body.textContent).toContain('Pause this run? Every step at work stops now and carries on when you resume.')
+    await act(async () => ok.click())
+    await flush()
+    expect(api.pauseWorkflowRun).toHaveBeenCalledWith('r1')
+  })
+
+  it('a held run shows the plain banner and Resume, not the approval wait', async () => {
+    api.getWorkflowRun.mockImplementation(async () => ({ run: run({ status: 'paused', ...held }), tasks: [t('c', 1, 'awaiting_approval')] }))
+    api.resumeWorkflowRun.mockResolvedValue({})
+    const c = await mount()
+    expect(c.querySelector('[data-testid="run-held"]').textContent).toMatch(/^Paused by Ann at \d\d:\d\d — nothing is running or spending\.$/)
+    expect(c.querySelector('[data-testid="run-paused"]')).toBeNull()
+    expect(c.querySelector('[data-testid="run-pause"]')).toBeNull()
+    expect(c.querySelector('[data-testid="run-status"]').textContent).toBe('Paused by Ann')
+    expect(c.querySelector('[data-testid="run-cancel"]')).not.toBeNull()
+    await act(async () => c.querySelector('[data-testid="run-resume"]').click())
+    await flush()
+    expect(api.resumeWorkflowRun).toHaveBeenCalledWith('r1')
+  })
+
+  it('the selected step tag reads Paused on a held run, but a failed step still reads Failed', async () => {
+    const mk = (word) => async () => ({
+      run: run({ status: 'running', ...held }),
+      tasks: [t('c', 1, 'running')],
+      stage_state: { 1: { status: 'waiting_approval', status_word: word } },
+    })
+    api.getWorkflowRun.mockImplementation(mk('Waiting for approval'))
+    let c = await mount()
+    expect(c.querySelector('[data-testid="run-stage-state"]').textContent).toBe('Paused')
+    await view.unmount()
+    api.getWorkflowRun.mockImplementation(mk('Failed'))
+    c = await mount()
+    expect(c.querySelector('[data-testid="run-stage-state"]').textContent).toBe('Failed')
+  })
+
+  it('log details sit under Details', async () => {
+    api.getWorkflowRun.mockImplementation(async () => ({
+      run: run({ log: [{ at: '2026-12-03T10:00:00Z', text: 'Plan: started a new conversation', details: 'session expired' }] }),
+      tasks: [],
+    }))
+    const c = await mount()
+    const d = c.querySelector('[data-testid="run-log"] li details')
+    expect(d.querySelector('summary').textContent).toBe('Details')
+    expect(d.textContent).toContain('session expired')
   })
 })
 
@@ -891,5 +969,13 @@ describe('RunView: reserve holds, stopped branches, run again', () => {
     await act(async () => boxes[2].click())
     await flush()
     expect(c.querySelector('[data-testid="run-rerun-btn"]')).not.toBeNull() // C finished
+  })
+})
+
+describe('isTaskActive', () => {
+  it('counts a paused step as not done yet (it is held with its run)', () => {
+    expect(isTaskActive({ status: 'paused' })).toBe(true)
+    expect(isTaskActive({ status: 'running' })).toBe(true)
+    expect(isTaskActive({ status: 'completed' })).toBe(false)
   })
 })

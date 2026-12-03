@@ -379,3 +379,9 @@ describe('side lines stay inside the picture', () => {
     expect([plan.lanes, plan.top, plan.laneRoom]).toEqual([0, 0, 0])
   })
 })
+
+describe('paused steps on the canvas', () => {
+  it('flowStatus shows a paused task as on hold', () => {
+    expect(flowStatus('paused')).toBe('held')
+  })
+})

@@ -16,11 +16,12 @@ import signal
 import time
 import uuid
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from . import auth, context_store, mcp_manager, memory, notifications, planlimits, preferences, rootcommit, security
 from .access import effective_project_id
@@ -45,7 +46,8 @@ from .briefs import scope as brief_scope
 from . import tiers as org_tier_map
 from .redaction import dotenv_values, redact, redact_head, redact_obj, secrets_from_env, strip_query
 from .resume import gitfacts, ground_rules, handoff, prompting, recovery
-from .resume.texts import CRED_NOTE, RECOVERED_CONTINUE
+from .resume.texts import CRED_NOTE, NO_SESSION_NOTE, RECOVERED_CONTINUE
+from .runpause import PAUSE_WHY, task_run_held
 from .usage import tracker as usage_tracker
 
 log = logging.getLogger(__name__)
@@ -54,6 +56,7 @@ log = logging.getLogger(__name__)
 _AFTER_JOBS: set = set()
 
 _MAX_TOOL_RESULT_CHARS = 2000
+RESUME_BUDGET_FLOOR = 0.01  # a resumed paused step never gets less than this as its --max-budget-usd
 
 
 def _guard_project(proj: Project, directory: str | None) -> SimpleNamespace:
@@ -259,6 +262,11 @@ class WorkerManager:
         self._recovering: set[str] = set()
         # task_id -> the timer of a queued task waiting for its Claude plan's reset time (phase 7c)
         self._waits: dict[str, asyncio.Task] = {}
+        # task ids a person's pause is stopping (their run ends `paused`, or they are parked on pickup)
+        self._pausing: set[str] = set()
+        # set by the workflow runner: a line on a run's log (run_id, text, details); C1's "started a new
+        # conversation" after a paused step could not continue its own session
+        self.run_note: Callable[[str, str, str | None], Awaitable[None]] | None = None
         self._dispatcher: asyncio.Task | None = None
         self._sweeper: asyncio.Task | None = None
 
@@ -322,6 +330,43 @@ class WorkerManager:
             self._signal_group(proc, signal.SIGTERM)
         if task_id in self._waits:  # waiting for a plan reset: it ends now, not at the reset time
             await self.wake([task_id])
+        if proc is None:  # a paused step has no run and no queue entry: it ends here
+            async with SessionLocal() as s:
+                task = await s.get(Task, task_id)
+                if task is not None and task.status == Status.PAUSED:
+                    self._pausing.discard(task_id)
+                    await self._end_cancelled_queued(s, task)
+
+    async def pause(self, task_id: str) -> None:
+        """A person's pause: a live run is stopped (its end is `paused`, not failed, see _stop_for_pause);
+        a step waiting for a plan reset is woken and parked on pickup; a row still queued is paused now."""
+        self._pausing.add(task_id)
+        proc = self._running.get(task_id)
+        if proc:
+            self._signal_group(proc, signal.SIGTERM)
+        if task_id in self._waits:
+            await self.wake([task_id])
+        async with SessionLocal() as s:
+            await s.execute(update(Task).where(Task.id == task_id, Task.status == Status.QUEUED)
+                            .values(status=Status.PAUSED))
+            await s.commit()
+
+    async def resume_paused(self, task_id: str) -> bool:
+        """A paused step is queued again (its paused record kept: it continues its own session with the
+        note). True when it was paused and is queued now. A run still winding down from the pause (row not
+        `paused` yet) is left to end `paused`: nothing changes and the answer is False."""
+        async with SessionLocal() as s:
+            res = await s.execute(update(Task).where(Task.id == task_id, Task.status == Status.PAUSED)
+                                  .values(status=Status.QUEUED))
+            await s.commit()
+            if not res.rowcount:
+                return False
+        self._pausing.discard(task_id)
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            priority, created_at = t.priority, t.created_at
+        await self._enqueue(task_id, priority, created_at)
+        return True
 
     async def wake(self, task_ids) -> list[str]:
         """Queued tasks waiting for their plan's reset time start being picked again now ("Try now"): their
@@ -365,6 +410,7 @@ class WorkerManager:
         self._run_ctx.pop(task_id, None)
         if edits:
             await self._emit_critical_paths(task_id, {"edit_calls": edits}, self._emit_offline_for(task_id))
+        self._fold_spent(task)
         task.status = Status.CANCELLED
         task.completed_at = _now()
         await s.commit()
@@ -406,6 +452,9 @@ class WorkerManager:
             asyncio.create_task(self._run_guarded(task_id))
 
     async def _run_guarded(self, task_id: str) -> None:
+        if task_id in self._active:  # a second queue entry of a step already running: never a second process
+            self._sem.release()
+            return
         self._active.add(task_id)
         try:
             await self._run_job(task_id)
@@ -467,6 +516,11 @@ class WorkerManager:
             await self._finish(task_id, Status.FAILED, error="Task owner is disabled")
             return
 
+        # A person's pause: a paused step, one being paused or a step of a held run is parked on pickup
+        # (the priority queue, boot requeue, retry backoff and plan-limit timers all come through here).
+        if task_id not in self._cancelled and await self._park_if_paused(task_id):
+            return
+
         # Claude plan limits (7c): a task waiting for its plan's reset time, or whose credential's plan is
         # at its limit now, stays queued and is picked again after the reset time + 1 minute.
         if task_id not in self._cancelled and await self._plan_wait(task_id, emit):
@@ -479,6 +533,12 @@ class WorkerManager:
                 return
             if task_id in self._cancelled:
                 await self._end_cancelled_queued(s, task)
+                return
+            # only a queued row starts (a stale queue entry of a row already running, paused or ended doesn't)
+            moved = await s.execute(update(Task).where(Task.id == task_id, Task.status == Status.QUEUED)
+                                    .values(status=Status.RUNNING))
+            if not moved.rowcount:
+                await s.rollback()
                 return
             task.status = Status.RUNNING
             task.started_at = _now()
@@ -493,6 +553,7 @@ class WorkerManager:
             model = task.model
             max_turns = task.max_turns
             max_budget_usd = task.max_budget_usd
+            spent_before = self._spent_before(task.recovery)  # what this step's paused segments cost
             project = await project_name_for(s, task)
             project_id = task.project_id
             resume_session_id = task.resume_session_id
@@ -552,6 +613,18 @@ class WorkerManager:
             # forge v0.7.0: with superpowers loaded, the main session gets the precedence line
             superpowers = ground_rules.has_superpowers(loaded_packs)
             await s.commit()
+        # A paused step carries on with what is left of its own cap; with nothing left it ends as a run over
+        # its spending limit does (failed), without starting claude.
+        if spent_before and max_budget_usd:
+            left = round(float(max_budget_usd) - spent_before, 6)
+            if left <= 0:
+                msg = (f"This step used up its spending limit (${spent_before:.2f} of "
+                       f"${float(max_budget_usd):.2f}) before it was paused.")
+                await emit("error", {"message": msg})
+                await self._finish(task_id, Status.FAILED, error=msg)
+                return
+            max_budget_usd = max(left, RESUME_BUDGET_FLOOR)
+
         # Re-read the prompt now that the task is marked running: a co-guard
         # resume approval may have joined this queued follow-up (its update
         # applies only while the task is still queued).
@@ -593,6 +666,8 @@ class WorkerManager:
         if fresh_reason:
             await emit("fresh_session", {"reason": fresh_reason,
                                          **({"credentials_changed": True} if fresh_reason == CRED_NOTE else {})})
+        if resume_session_id is None:
+            await self._note_paused_fresh(t, fresh_reason)
 
         # The one composer (app.resume.prompting): project context, the
         # handoff, the log tail, the recovery record, other runs, git notes.
@@ -778,6 +853,7 @@ class WorkerManager:
             "is_error": False,
             "input_tokens": None,
             "output_tokens": None,
+            "seen": False,  # a `result` event came (the step finished, whatever its exit code)
         }
         stderr_buf: list[str] = []
 
@@ -843,6 +919,8 @@ class WorkerManager:
             return
 
         self._running[task_id] = proc
+        if task_id in self._pausing:  # paused while this run was being set up: it stops at once
+            self._signal_group(proc, signal.SIGTERM)
         await self._record_spawn(task_id, proc.pid)
 
         try:
@@ -921,6 +999,8 @@ class WorkerManager:
 
         self._running.pop(task_id, None)
         exit_code = proc.returncode
+        # a person's pause: the raw spool (what was in flight) before the ingest wipes it
+        pause_spool = guard_runtime.read_spool_raw(task_id) if task_id in self._pausing else None
         await self._ingest_guard_spool(task_id, emit)
 
         if ctx["guard"]["violation"]:
@@ -934,13 +1014,21 @@ class WorkerManager:
 
         if task_id in self._cancelled:
             self._cancelled.discard(task_id)
+            self._pausing.discard(task_id)  # cancel wins over a pause
             await self._emit_critical_paths(task_id, ctx, emit)
             await emit("completed", {"status": Status.CANCELLED})
             await self._finish(task_id, Status.CANCELLED, exit_code=exit_code)
             return
 
-        artifacts = [] if project_id else _collect_artifacts(workspace, before)
         failed = result["is_error"] or (exit_code not in (0, None))
+        if task_id in self._pausing:
+            # stopped by the pause: not failed, not retried, not counted. A claude that handles the signal
+            # may exit 0: only a `result` event means the step finished.
+            if failed or not result["seen"]:
+                await self._stop_for_pause(task_id, emit, exit_code, run_secrets, spool_raw=pause_spool)
+                return
+            self._pausing.discard(task_id)  # it finished just as the pause landed: it keeps its result
+        artifacts = [] if project_id else _collect_artifacts(workspace, before)
 
         # Claude plan limit reached (7c): with a known reset time the task waits for it (not a retry
         # attempt); without one it takes the transient backoff below.
@@ -1081,9 +1169,10 @@ class WorkerManager:
         stop a surviving claude group (start time verified), record what was
         in flight from the raw spool BEFORE the spool is ingested and wiped,
         snapshot the handoff and queue the step again to resume its own
-        session with the record. After MAX_RECOVERIES the step fails.
-        ``"requeued"``, ``"failed"`` or ``"skipped"`` (not RUNNING, held by a
-        live run, or already being recovered)."""
+        session with the record. After MAX_RECOVERIES the step fails. A step
+        of a held run (a person paused it) becomes ``paused`` instead, never
+        counted (cancelled meanwhile: it ends ``"cancelled"``). ``"requeued"``, ``"paused"``, ``"cancelled"``,
+        ``"failed"`` or ``"skipped"`` (not RUNNING, held by a live run, or already being recovered)."""
         if task_id in self._active or task_id in self._recovering:
             return "skipped"
         self._recovering.add(task_id)
@@ -1092,59 +1181,210 @@ class WorkerManager:
         finally:
             self._recovering.discard(task_id)
 
-    async def _recover(self, task_id: str, why: str) -> str:
+    @staticmethod
+    def _resume_before(t: Task):
+        """The resume id the step had before its first recovery or pause (a person's Retry puts it back);
+        only recovery and pause change a step's resume id, so an earlier record's value stays the original."""
+        prev = t.recovery
+        return prev["resume_before"] if isinstance(prev, dict) and "resume_before" in prev else t.resume_session_id
+
+    async def _cut_record(self, task_id: str, why: str, *, spool_raw=None, emit=None) -> tuple[dict, bool]:
+        """The record of a run cut off now (recover's steps 2-4): the events and the raw spool (read here
+        unless the caller read it before an ingest), carried over from an earlier record; then the spool's
+        guard records become events and the task dir goes. ``(record, external)``."""
         async with SessionLocal() as s:
             t = await s.get(Task, task_id)
-            if t is None or t.status != Status.RUNNING:
-                return "skipped"
-            pgid, start, recoveries = t.run_pgid, t.run_proc_start, t.recoveries or 0
-            prev_record = t.recovery
-            # the resume id the step had before its first recovery (a person's Retry puts it back); only
-            # recovery changes a step's resume id, so an earlier record's value stays the original
-            resume_before = (prev_record["resume_before"]
-                             if isinstance(prev_record, dict) and "resume_before" in prev_record
-                             else t.resume_session_id)
-            session_id, priority, created_at = t.session_id, t.priority, t.created_at
-            workspace = t.workspace_dir or str(settings.workspaces_dir / task_id)
-            pid = await effective_project_id(s, t)
+            prev_record = t.recovery if t is not None else None
+            workspace = (t.workspace_dir if t is not None else None) or str(settings.workspaces_dir / task_id)
+            pid = await effective_project_id(s, t) if t is not None else None
             proj = await s.get(Project, pid) if pid else None
             external = proj is not None and (proj.trust == "external" or bool(proj.quarantine))
             project_dir = proj.directory if proj is not None else None
             rows = (await s.execute(select(TaskEvent).where(TaskEvent.task_id == task_id)
                                     .order_by(TaskEvent.seq.desc()).limit(handoff.EVENTS_SCAN_MAX))).scalars().all()
             evs = [{"type": e.type, "payload": e.payload or {}, "created_at": e.created_at} for e in reversed(rows)]
-        # 1. a surviving claude group: SIGKILL, only when its start time still matches
-        orphan_killed = await asyncio.to_thread(recovery.kill_orphan, pgid, start)
         # 2. the raw spool, before anything wipes it
-        spool_raw = guard_runtime.read_spool_raw(task_id)
+        if spool_raw is None:
+            spool_raw = guard_runtime.read_spool_raw(task_id)
         # 3. the record
         saved = await handoff.stored(task_id)
-        now = _now()
-        record = recovery.build_record(None, evs, spool_raw, workspace, saved.saved_at if saved else None, now,
+        record = recovery.build_record(None, evs, spool_raw, workspace, saved.saved_at if saved else None, _now(),
                                        why=why, project_dir=project_dir)
         record = recovery.carry_over(record, prev_record)
         # 4. the spool's guard records as events, its once grants spent, the task dir removed
-        await self._ingest_guard_spool(task_id, self._emit_offline_for(task_id))
-        gave_up = recoveries >= recovery.MAX_RECOVERIES
-        if not gave_up:
-            # 5. where the thread stands
-            try:
-                await handoff.snapshot(task_id, "recovered", secrets=[])
-            except Exception as e:  # noqa: BLE001
-                log.warning("handoff: recovered snapshot failed for %s: %s", task_id, e)
-        # 6.-7. the record, the count, its own session; queued again
+        await self._ingest_guard_spool(task_id, emit or self._emit_offline_for(task_id))
+        return record, external
+
+    @staticmethod
+    def _spent_before(rec) -> float:
+        """What a step's paused segments cost (the paused record's ``spent_before``); 0 when none."""
+        try:
+            v = float(rec.get("spent_before") or 0) if isinstance(rec, dict) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+        return v if math.isfinite(v) and v > 0 else 0.0
+
+    @classmethod
+    def _fold_spent(cls, t: Task, extra: float | None = None) -> None:
+        """At a step's end: its paused segments' cost (plus ``extra``, a segment not recorded yet) goes into
+        total_cost_usd, once (the record's ``spent_before`` becomes 0)."""
+        spent = cls._spent_before(t.recovery) + (extra if extra and math.isfinite(extra) and extra > 0 else 0.0)
+        if isinstance(t.recovery, dict) and "spent_before" in t.recovery:
+            t.recovery = {**t.recovery, "spent_before": 0.0}
+        if spent > 0:
+            t.total_cost_usd = (t.total_cost_usd or 0.0) + spent
+
+    @staticmethod
+    async def _usage_est(task_id: str) -> float:
+        """The step's stored running estimate (TaskUsage.est_cost_usd); 0 when none. Never raises."""
+        try:
+            async with SessionLocal() as s:
+                row = await s.get(TaskUsage, task_id)
+                v = float(row.est_cost_usd or 0) if row is not None else 0.0
+        except Exception:  # noqa: BLE001
+            return 0.0
+        return v if math.isfinite(v) and v > 0 else 0.0
+
+    @staticmethod
+    def _park_row(t: Task, record: dict, external: bool, resume_before, session_id,
+                  spent_before: float = 0.0) -> None:
+        """A paused step's row: the paused record (pending), its own session to continue; no recovery count,
+        no attempt. ``spent_before``: what its segments so far cost (counted at its end and by the run)."""
+        t.recovery = {**record, "paused": True, "pending": True, "external": external,
+                      "resume_before": resume_before, "spent_before": spent_before}
+        t.run_pgid = t.run_proc_start = t.heartbeat_at = None
+        if session_id:
+            t.resume_session_id = session_id
+        t.status = Status.PAUSED
+
+    async def _stop_for_pause(self, task_id: str, emit, exit_code, secrets, *, spool_raw=None) -> None:
+        """A run a person's pause stopped: `paused` with a paused record, never failed or retried (no
+        _finish). Its partial usage is kept; its token revoked; where the thread stands is snapshot.
+        ``exit_code`` (the signal's) is not stored: the step did not end."""
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            resume_before = self._resume_before(t) if t is not None else None
+        record, external = await self._cut_record(task_id, PAUSE_WHY, spool_raw=spool_raw, emit=emit)
+        await self._ingest_usage_spool(task_id, emit)
+        tracker = self._usage.pop(task_id, None)
+        if tracker is not None:
+            await self._persist_usage(task_id, tracker)  # the partial cost stays
+            segment = tracker.est_cost_usd or 0.0
+        else:
+            segment = await self._usage_est(task_id)
+        async with SessionLocal() as s:
+            await auth.revoke_task_tokens(s, task_id)
+            await s.commit()
+        try:
+            await handoff.snapshot(task_id, "paused", secrets=secrets)
+        except Exception as e:  # noqa: BLE001
+            log.warning("handoff: paused snapshot failed for %s: %s", task_id, e)
+        cancelled = False
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            if t is not None and task_id in self._cancelled:
+                # Cancel landed while this wind-down was at work (no process left to stop): it ends here
+                cancelled = True
+                self._fold_spent(t, segment)
+                await self._end_cancelled_queued(s, t)
+            elif t is not None:
+                self._park_row(t, record, external, resume_before, t.session_id,
+                               spent_before=self._spent_before(t.recovery) + segment)
+                await s.commit()
+        if not cancelled:
+            await emit("paused", {"at": record["at"], "why": PAUSE_WHY, "in_flight": len(record["in_flight"])})
+        self._usage_spool.pop(task_id, None)
+        self._run_ctx.pop(task_id, None)
+        self._run_edits.pop(task_id, None)
+        self._pausing.discard(task_id)
+
+    async def _park_if_paused(self, task_id: str) -> bool:
+        """On pickup: a paused step, one a person is pausing, or a step of a held run stays (or becomes)
+        `paused` and does not run. True when parked."""
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            if t is None:
+                return False
+            if t.status in Status.TERMINAL:
+                # a stale queue entry of a step that already ended (e.g. paused while queued, then cancelled:
+                # cancel ends a paused row at once) never runs it again
+                self._pausing.discard(task_id)
+                return True
+            if t.status != Status.PAUSED:
+                if t.status != Status.QUEUED or not (task_id in self._pausing or await task_run_held(s, t)):
+                    return False
+                t.status = Status.PAUSED
+                await s.commit()
+        self._pausing.discard(task_id)
+        return True
+
+    async def _note_paused_fresh(self, t: Task, fresh_reason: str | None) -> None:
+        """C1: a paused step that cannot continue its own session starts a new conversation; the run's log
+        says so (the reason under Details). Never raises."""
+        rec = t.recovery
+        if not (isinstance(rec, dict) and rec.get("paused") and rec.get("pending")
+                and t.workflow_run_id and self.run_note is not None):
+            return
+        try:
+            await self.run_note(t.workflow_run_id, f"{t.title}: started a new conversation",
+                                fresh_reason or NO_SESSION_NOTE)
+        except Exception:  # noqa: BLE001 - a log line never stops a step
+            log.warning("pause: run note failed for %s", t.id, exc_info=True)
+
+    async def _recover(self, task_id: str, why: str) -> str:
         async with SessionLocal() as s:
             t = await s.get(Task, task_id)
             if t is None or t.status != Status.RUNNING:
                 return "skipped"
-            t.recovery = {**record, "external": external, "pending": not gave_up, "resume_before": resume_before}
-            t.run_pgid = t.run_proc_start = t.heartbeat_at = None
-            if not gave_up:
-                t.recoveries = recoveries + 1
-                if session_id:
-                    t.resume_session_id = session_id
-                t.status = Status.QUEUED
-            await s.commit()
+            pgid, start, recoveries = t.run_pgid, t.run_proc_start, t.recoveries or 0
+            resume_before = self._resume_before(t)
+            session_id, priority, created_at = t.session_id, t.priority, t.created_at
+        # 1. a surviving claude group: SIGKILL, only when its start time still matches
+        orphan_killed = await asyncio.to_thread(recovery.kill_orphan, pgid, start)
+        # 2.-4. the record (raw spool read before the ingest wipes it)
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            held = t is not None and await task_run_held(s, t)
+        segment = await self._usage_est(task_id) if held else 0.0  # the cut-off segment's last estimate
+        record, external = await self._cut_record(task_id, PAUSE_WHY if held else why)
+        gave_up = not held and recoveries >= recovery.MAX_RECOVERIES
+        if not gave_up:
+            # 5. where the thread stands
+            try:
+                await handoff.snapshot(task_id, "paused" if held else "recovered", secrets=[])
+            except Exception as e:  # noqa: BLE001
+                log.warning("handoff: recovered snapshot failed for %s: %s", task_id, e)
+        # 6.-7. the record, the count, its own session; queued again (a held run's step: paused, not counted)
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            if t is None or t.status != Status.RUNNING:
+                return "skipped"
+            if held and task_id in self._cancelled:  # cancelled while this recovery was at work
+                self._fold_spent(t, segment)
+                await self._end_cancelled_queued(s, t)
+                return "cancelled"
+            if held:
+                self._park_row(t, record, external, resume_before, session_id,
+                               spent_before=self._spent_before(t.recovery) + segment)
+                await s.commit()
+            else:
+                spent = self._spent_before(t.recovery)  # a resumed step's paused cost stays with it
+                t.recovery = {**record, "external": external, "pending": not gave_up, "resume_before": resume_before,
+                              **({"spent_before": spent} if spent else {})}
+                t.run_pgid = t.run_proc_start = t.heartbeat_at = None
+                if not gave_up:
+                    t.recoveries = recoveries + 1
+                    if session_id:
+                        t.resume_session_id = session_id
+                    t.status = Status.QUEUED
+                await s.commit()
+        if held:
+            try:
+                await self._emit_offline(task_id, "paused", {"at": record["at"], "why": PAUSE_WHY,
+                                                             "in_flight": len(record["in_flight"])})
+            except Exception:  # noqa: BLE001
+                log.exception("recovery: paused event for %s failed", task_id)
+            return "paused"
         # 8. the recovery event (before the enqueue: the next run's seq follows it)
         try:
             await self._emit_offline(task_id, "recovery", {
@@ -1738,6 +1978,7 @@ class WorkerManager:
                             if call_id is not None:
                                 await self._mark_mcp_error(call_id)
         elif etype == "result":
+            result["seen"] = True
             result["result_text"] = obj.get("result")
             result["num_turns"] = obj.get("num_turns")
             result["total_cost_usd"] = obj.get("total_cost_usd")
@@ -2246,6 +2487,7 @@ class WorkerManager:
         # and cancelled paths already emitted it before their `completed` event
         run_ctx = self._run_ctx.pop(task_id, None)
         self._run_edits.pop(task_id, None)
+        self._pausing.discard(task_id)  # (a run that ended before its process existed)
         if run_ctx is not None:
             # the live run's emitter keeps its own seq counter: use it while the run is registered, so a
             # later spool event cannot reuse this seq
@@ -2316,6 +2558,7 @@ class WorkerManager:
                 task.num_turns = num_turns
             if total_cost_usd is not None:
                 task.total_cost_usd = total_cost_usd
+            self._fold_spent(task)  # what its paused segments cost
             if duration_ms is not None:
                 task.duration_ms = duration_ms
             if input_tokens is not None:

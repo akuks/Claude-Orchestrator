@@ -647,6 +647,21 @@ def test_refresh_keeps_outside_base(client, tmp_path):
     assert run(handoff.boundary(step2)) == h2[:12]
 
 
+def test_paused_snapshot_moves_outside_base(client, tmp_path):
+    """M1: the pause snapshot is a run's own snapshot: it moves the outside-commit base like "recovered"."""
+    from app.resume import handoff
+
+    d = tmp_path / "repo"
+    d.mkdir()
+    git(d, "init", "-q", "-b", "main")
+    _, h1 = commit(d, "a.txt")
+    step = mk_task(workspace_dir=str(d), prompt="step one", head_at_start=h1[:12])
+    run(handoff.snapshot(step, "run ended"))
+    _, h2 = commit(d, "b.txt", "a commit before the pause")
+    paused = run(handoff.snapshot(step, "paused"))
+    assert paused.content["base_head"] == paused.content["head"] == h2[:12]
+
+
 def test_snapshot_versioning_and_prev(client, tmp_path):
     from app.resume import handoff
 

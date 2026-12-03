@@ -8,10 +8,13 @@ class Status:
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    PAUSED = "paused"  # held with its run; neither active nor terminal
 
-    ALL = {QUEUED, RUNNING, AWAITING_APPROVAL, COMPLETED, FAILED, CANCELLED}
+    ALL = {QUEUED, RUNNING, AWAITING_APPROVAL, COMPLETED, FAILED, CANCELLED, PAUSED}
     TERMINAL = {COMPLETED, FAILED, CANCELLED}
     ACTIVE = {QUEUED, RUNNING, AWAITING_APPROVAL}
+    # not done yet: a paused step is held with its run, so it is never deleted, followed up or continued beside
+    BUSY = ACTIVE | {PAUSED}
 
 
 class Priority:

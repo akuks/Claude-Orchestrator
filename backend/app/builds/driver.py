@@ -244,7 +244,8 @@ async def needs_you(s, build) -> list[dict]:
     page can say "A step needs you" and link to it: [{kind, run_id, stage_index, task_id, text}].
     kind: approval_step (an approval step the build does not answer: every_approval mode, or the acting user lost
     access), task_approval (a task waiting for approval), allow (a check waiting for "Allow and run"), run_limit
-    (the milestone run is held by its own spending limit, fixed at its start: raise it on the run)."""
+    (the milestone run is held by its own spending limit, fixed at its start: raise it on the run). Nothing of the
+    run is listed while a person has paused it: the build page shows that hold instead (run_hold)."""
     out: list[dict] = []
     if build.status in FINISHED:
         return out
@@ -259,7 +260,9 @@ async def needs_you(s, build) -> list[dict]:
     i = _index(build, M_RUNNING)
     run_id = build.milestones[i].get("run_id") if i is not None else None
     run = await s.get(WorkflowRun, run_id) if run_id else None
-    if run is None or run.status not in _RUN_ACTIVE:
+    from ..workflow_runner import is_held
+
+    if run is None or run.status not in _RUN_ACTIVE or is_held(run):  # a held run: the page shows the hold
         out += await _guard_asks(s, own)
         return out
     answered = build.stop_mode in BUILD_APPROVES and build.status in ANSWERS
@@ -286,6 +289,18 @@ async def needs_you(s, build) -> list[dict]:
     own.update({tid: (run.id, j) for tid, j in at_work})
     out += await _guard_asks(s, own)
     return out
+
+
+async def run_hold(s, build) -> dict | None:
+    """The person's hold on the running milestone's run (spec C2): {run_id, by_id, by_name, at}, or None."""
+    from ..workflow_runner import is_held
+
+    i = _index(build, M_RUNNING)
+    run_id = build.milestones[i].get("run_id") if i is not None else None
+    run = await s.get(WorkflowRun, run_id) if run_id else None
+    if run is None or run.status not in _RUN_ACTIVE or not is_held(run):
+        return None
+    return {"run_id": run.id, "by_id": run.held_by_id, "by_name": run.held_by_name, "at": run.held_at.isoformat()}
 
 
 async def _guard_asks(s, own: dict[str, tuple]) -> list[dict]:
@@ -365,9 +380,9 @@ async def drive(runner, build_id: str) -> None:
                 log.warning("build %s: starting run %s failed; the runner's tick will", build_id, rid, exc_info=True)
         for rid, j, who, line in approvals:
             try:
-                await runner.approve_stage(rid, j, who)
+                await runner.approve_stage(rid, j, who, refuse_held=True)
             except ValueError:
-                continue  # decided meanwhile (a person approved or rejected it, or the run ended)
+                continue  # decided meanwhile (a person approved, rejected or paused it, or the run ended)
             await _log_only(build_id, line)
 
 
@@ -495,7 +510,7 @@ async def _watch_milestone(s, b, actor, approvals: list) -> None:
         b.current = -1
         set_waiting(b, W_MILESTONE_FAILED, f"Milestone {n} did not finish: its run is missing")
         return
-    from ..workflow_runner import _spent
+    from ..workflow_runner import _spent, is_held
 
     spent = round(await _spent(s, run), 6)
     if run.status == "completed":
@@ -513,8 +528,10 @@ async def _watch_milestone(s, b, actor, approvals: list) -> None:
         return
     # Approval steps the run has reached: the build answers them in ends / milestone mode (ruling 3, 4), as its
     # acting user, never when that user lost access. Tasks awaiting approval, co-guard asks and "Allow and run"
-    # are never touched.
+    # are never touched; nor is a run a person paused (spec C2).
     if run.status != "paused" or b.stop_mode not in BUILD_APPROVES or actor is None or b.status not in ANSWERS:
+        return
+    if is_held(run):
         return
     who = SimpleNamespace(id=actor.id, name=f"{user_name(actor)} {THROUGH}")
     for j, stage in enumerate(run.stages or []):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appendPlaceholder, budgetPayload, earlierOutputs, plainServerText, checkCommand, exportFileName, formStage, runStatusText, runStepText, stageLabel, stagePayload } from './gates'
+import { heldWord, heldText, runTag, appendPlaceholder, budgetPayload, earlierOutputs, plainServerText, checkCommand, exportFileName, formStage, runStatusText, runStepText, stageLabel, stagePayload } from './gates'
 
 describe('checkCommand', () => {
   it('accepts a plain command', () => expect(checkCommand('pytest -q')).toBeNull())
@@ -161,5 +161,30 @@ describe('steps side by side payload', () => {
     const p = stagePayload({ name: 'Dev', items: [], max_parallel: 3 })
     expect('max_parallel' in p).toBe(false)
     expect('max_parallel' in stagePayload({ name: 'T', kind: 'gate', run: ['x'], max_parallel: 3 })).toBe(false)
+  })
+})
+
+describe('runTag and heldText', () => {
+  const held = { held_by_id: 'u1', held_by_name: 'Ann', held_at: '2026-12-03T14:02:00Z' }
+  it('names who paused it', () => {
+    expect(runTag({ status: 'running', ...held }, { id: 'u1' }).text).toBe('Paused by you')
+    expect(runTag({ status: 'paused', ...held, held_by_id: 'u2', held_by_name: 'Bo' }, { id: 'u1' }).text).toBe('Paused by Bo')
+    expect(runTag({ status: 'paused' }, { id: 'u1' }).text).toBe(runStatusText('paused'))
+    expect(runTag({ status: 'running' }, null)).toEqual({ text: 'Running', color: 'processing' })
+  })
+  it('heldText is null when not held', () => {
+    expect(heldText({ status: 'running' })).toBeNull()
+    expect(heldText({ ...held })).toMatch(/^Paused by Ann at \d\d:\d\d — nothing is running or spending\.$/)
+  })
+})
+
+describe('heldWord', () => {
+  it('only in-flight words become Paused on a held run', () => {
+    for (const w of ['Running', 'Waiting for approval', 'Interrupted — will continue']) {
+      expect(heldWord(w, true)).toBe('Paused')
+      expect(heldWord(w, false)).toBe(w)
+    }
+    for (const w of ['Failed', 'Stopped', 'Waiting its turn']) expect(heldWord(w, true)).toBe(w)
+    expect(heldWord(undefined, true)).toBeNull()
   })
 })

@@ -265,6 +265,8 @@ export const api = {
   liveRuns: () => req('GET', '/workflows/runs/live'),
   getWorkflowRun: (id) => req('GET', `/workflows/runs/${id}`),
   cancelWorkflowRun: (id) => req('POST', `/workflows/runs/${id}/cancel`),
+  pauseWorkflowRun: (id) => req('POST', `/workflows/runs/${id}/pause`),
+  resumeWorkflowRun: (id) => req('POST', `/workflows/runs/${id}/resume`),
   retryWorkflowRun: (id) => req('POST', `/workflows/runs/${id}/retry`),
   approveWorkflowStage: (id, i) => req('POST', `/workflows/runs/${id}/stages/${i}/approve`),
   rejectWorkflowStage: (id, i, reason) => req('POST', `/workflows/runs/${id}/stages/${i}/reject`, { reason }),
@@ -365,6 +367,7 @@ export const STATUS_COLORS = {
   completed: 'success',
   failed: 'error',
   cancelled: 'default',
+  paused: 'default',
 }
 
 export const PRIORITY_COLORS = {

@@ -8,6 +8,7 @@ vi.mock('../../api', () => ({
     patchBuild: vi.fn(),
     buildAction: vi.fn(),
     buildMilestoneAction: vi.fn(),
+    resumeWorkflowRun: vi.fn(),
   },
 }))
 
@@ -332,15 +333,33 @@ describe('drafts keep the version they started from', () => {
 })
 
 describe('pausing', () => {
-  it('a paused build with a running milestone says the run carries on and links to it', async () => {
+  it('no longer says the running milestone carries on', async () => {
     const c = await open(base({ status: 'paused' }))
-    const note = q(c, 'pause-run-note')
-    expect(note.textContent).toContain('already running carries on')
-    expect(note.querySelector('a').getAttribute('href')).toBe('#/runs/run-b')
-  })
-  it('no note when no milestone is running', async () => {
-    const c = await open(base({ status: 'paused', milestones: [ms('a', 'done'), ms('c', 'pending')] }))
     expect(q(c, 'pause-run-note')).toBeNull()
+  })
+  it('a held run shows who paused it, Resume and a link', async () => {
+    api.resumeWorkflowRun.mockResolvedValue({})
+    const c = await open(base({ status: 'running', run_hold: { run_id: 'r1', by_id: 'u2', by_name: 'Ann', at: '2026-12-03T10:00:00' } }))
+    const note = q(c, 'run-hold-note')
+    expect(note.textContent).toContain('Its current run is paused by Ann')
+    expect(note.textContent).toContain('Nothing in it is running or spending.')
+    expect(q(c, 'pause-build')).not.toBeNull()
+    expect(note.querySelector('a').getAttribute('href')).toBe('#/runs/r1')
+    await click(q(c, 'resume-run'))
+    expect(api.resumeWorkflowRun).toHaveBeenCalledWith('r1')
+  })
+  it('a paused build with a held run has one Resume, the build one', async () => {
+    const c = await open(base({ status: 'paused', run_hold: { run_id: 'r1', by_id: 'u2', by_name: 'Ann', at: '2026-12-03T10:00:00' } }))
+    expect(c.textContent).not.toContain('carries on.')
+    expect(q(c, 'banner-resume')).not.toBeNull()
+    expect(q(c, 'resume-run')).toBeNull()
+    expect(q(c, 'run-hold-note').textContent).toContain('Resuming the build carries the run on too.')
+    expect(q(c, 'run-hold-note').querySelector('a').getAttribute('href')).toBe('#/runs/r1')
+  })
+  it('viewers see the note without the button', async () => {
+    const c = await open(base({ status: 'paused', run_hold: { run_id: 'r1', by_id: 'u2', by_name: 'Ann', at: '2026-12-03T10:00:00' } }), { projs: viewerProjects })
+    expect(q(c, 'run-hold-note').textContent).toContain('paused by Ann')
+    expect(q(c, 'resume-run')).toBeNull()
   })
 })
 

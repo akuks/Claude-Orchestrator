@@ -13,6 +13,12 @@ export default function RunLog({ log }) {
         {lines.map((l, i) => (
           <li key={i}>
             <span className="co-num">{l.at ? dayjs(parseTime(l.at)).format('HH:mm:ss') : ''}</span> {plainServerText(l.text)}
+            {l.details && (
+              <details>
+                <summary>Details</summary>
+                <div>{plainServerText(l.details)}</div>
+              </details>
+            )}
           </li>
         ))}
       </ul>

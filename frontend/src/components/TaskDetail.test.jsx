@@ -632,3 +632,27 @@ describe('helper tier and copied-document lines', () => {
     expect(renderLine({ type: 'doc_copied', payload: { from: '/tmp/x/plan.md', to: 'docs/plan.md' } }).text).toBe('Copied plan.md into the project as docs/plan.md.')
   })
 })
+
+describe('TaskDetail: a paused step', () => {
+  let view
+  const RealWS = globalThis.WebSocket
+  afterEach(async () => {
+    await view?.unmount()
+    view = null
+    globalThis.WebSocket = RealWS
+    FakeSocket.all = []
+  })
+
+  it('offers no follow-up box: its run must be resumed first', async () => {
+    globalThis.WebSocket = FakeSocket
+    api.getTask.mockImplementationOnce(async (id) => ({
+      id, title: 'T', status: 'paused', prompt: 'p', origin: 'user', created_by: 'u1', session_id: 's', can_manage: true,
+    }))
+    view = await render(<TaskDetail inline taskId="a" currentUser={{ id: 'u1' }} />)
+    await flush()
+    await flush()
+    const c = view.container
+    expect(c.querySelector('textarea[placeholder^="Continue this thread"]')).toBeNull()
+    expect(c.textContent).toContain('This step is paused. Resume its run first.')
+  })
+})

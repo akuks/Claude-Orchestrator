@@ -374,7 +374,7 @@ function AppInner({ user, onLogout }) {
       key: 'actions',
       width: 50,
       render: (_, row) => {
-        const active = ['queued', 'running', 'awaiting_approval'].includes(row.status)
+        const active = ['queued', 'running', 'awaiting_approval', 'paused'].includes(row.status)
         return (
           <Popconfirm
             title={
@@ -476,6 +476,7 @@ function AppInner({ user, onLogout }) {
             <AutomationView
               projects={projects}
               isAdmin={isAdmin}
+              user={user}
               runWorkflowId={runWorkflowId}
               onRunHandled={clearRunRequest}
             />
@@ -511,6 +512,7 @@ function AppInner({ user, onLogout }) {
                       'completed',
                       'failed',
                       'cancelled',
+                      'paused',
                     ].map((s) => ({ value: s, label: s }))}
                   />
                   <Button icon={<ReloadOutlined />} onClick={refresh}>

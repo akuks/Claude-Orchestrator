@@ -23,7 +23,7 @@ import AgentItems from '../gates/AgentItems'
 import TemplatePicker, { missingAgents, templateHint } from '../gates/TemplatePicker'
 import ImportWorkflow from '../gates/ImportWorkflow'
 import StartBuild from './builds/StartBuild'
-import { RUN_STATUS_COLOR, budgetPayload, exportFileName, formStage, runStatusText, runStepText, stageKind, stagePayload } from '../gates/gates'
+import { budgetPayload, exportFileName, formStage, runStepText, runTag, stageKind, stagePayload } from '../gates/gates'
 import FlowCanvas from '../flow/FlowCanvas'
 import FlowPreview from '../flow/FlowPreview'
 import MiniFlow from '../flow/MiniFlow'
@@ -491,7 +491,7 @@ function WorkflowCard({ w, isAdmin, agents, onRun, onEdit, onExport, onDelete, o
   )
 }
 
-export default function WorkflowsView({ agents = [], isAdmin = false, runWorkflowId = null, onRunHandled }) {
+export default function WorkflowsView({ agents = [], isAdmin = false, runWorkflowId = null, onRunHandled, user = null }) {
   const [workflows, setWorkflows] = useState([])
   const [presets, setPresets] = useState([])
   const [runs, setRuns] = useState([])
@@ -680,16 +680,19 @@ export default function WorkflowsView({ agents = [], isAdmin = false, runWorkflo
         <>
           <h3 className="co-wf-section">Recent runs</h3>
           <div className="co-wf-runs">
-            {runs.slice(0, 10).map((r) => (
+            {runs.slice(0, 10).map((r) => {
+              const tag = runTag(r, user)
+              return (
               <a key={r.id} href={`#/runs/${encodeURIComponent(r.id)}`} data-testid="workflow-run-link" className="co-wf-run">
-                <Tag color={RUN_STATUS_COLOR[r.status]} className="co-wf-run-tag" data-testid="run-status">
-                  {runStatusText(r.status)}
+                <Tag color={tag.color} className="co-wf-run-tag" data-testid="run-status">
+                  {tag.text}
                 </Tag>
                 <span className="co-wf-run-name">{r.name}</span>
                 <span className="co-wf-run-input">{r.input}</span>
                 <span className="co-wf-run-step">{runStepText(r)}</span>
               </a>
-            ))}
+              )
+            })}
           </div>
         </>
       )}

@@ -6,7 +6,7 @@
 #       tests/mock_claude.sh >"$DIR/claude" && chmod +x "$DIR/claude"
 # (CO_CLAUDE_BIN="$DIR/claude"). Seams, all keyed on the task prompt:
 #   [env-probe:KEY] [call-probe:KEY] [prompt-probe:KEY] [guard-spool] [guard-tool:MODE]
-#   [env-echo] [env-echo-fail] [stream-fixture:NAME] [hang] [usage-probe:KEY] [plan-limit:MODE:RESETS]
+#   [env-echo] [env-echo-fail] [stream-fixture:NAME] [hang] [hang-trap] [usage-probe:KEY] [plan-limit:MODE:RESETS]
 #   (ask calls, `--output-format json`:) [ask-probe:KEY] [ask-raw] [ask-fail] [ask-sleep] [ask-iserror] [ask-budgetstop]
 args="$*"
 prompt="$(cat)"
@@ -109,6 +109,16 @@ if [[ "$args" == *"stream-json"* && "$prompt" =~ \[usage-probe:([A-Za-z0-9_-]+)\
     (stat -c %a "$CO_TASK_DIR/usage.json" 2>/dev/null || stat -f %Lp "$CO_TASK_DIR/usage.json") >"$f.usagemode"
   fi
   printf '{"type":"result","subtype":"success","result":"done","num_turns":2,"total_cost_usd":0.0421,"duration_ms":100,"is_error":false,"usage":{"input_tokens":30,"output_tokens":47}}\n'
+  exit 0
+fi
+# [hang-trap]: init, some text, then waits; SIGTERM makes it exit 0 with no `result` event (a claude that
+# handles the signal itself).
+if [[ "$args" == *"stream-json"* && "$prompt" == *"[hang-trap]"* ]]; then
+  trap 'exit 0' TERM
+  printf '{"type":"system","subtype":"init","session_id":"test-session"}\n'
+  printf '{"type":"assistant","message":{"id":"mt","model":"claude-test","content":[{"type":"text","text":"waiting"}]}}\n'
+  sleep 600 &
+  wait
   exit 0
 fi
 # [hang]: init, one Bash tool_use and its `seen` spool line, some text, then sleep.

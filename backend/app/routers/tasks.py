@@ -33,6 +33,7 @@ from ..models import ActionGrant, LaunchItem, Artifact, DecisionProposal, Projec
 from ..resume import copydoc
 from ..resume import handoff as resume_handoff
 from ..resume.texts import CONTINUE_PROMPT
+from ..runpause import PAUSED_STEP_WORDS, thread_busy_words
 from ..task_service import brief_422, build_task
 from ..usage import report as usage_report
 from ..schemas import (
@@ -503,6 +504,12 @@ async def followup_task(task_id: str, payload: FollowupCreate, request: Request)
         # Claude sessions belong to an account: only the parent's creator
         # resumes it. Anyone else starts a fresh session on their own
         # credential (same thread and workspace).
+        # a paused step is held with its run: a follow-up would spend outside it and continue its session twice
+        paused = (await s.execute(select(Task.id).where(
+            or_(Task.root_id == (parent.root_id or parent.id), Task.id == (parent.root_id or parent.id)),
+            Task.status == Status.PAUSED).limit(1))).first()
+        if paused is not None:
+            raise HTTPException(409, PAUSED_STEP_WORDS)
         sender = p.user.id
         resume = parent.session_id if sender == parent.created_by else None
         child = _step_from(parent, prompt=payload.prompt, origin="user", resume=resume, created_by=sender)
@@ -531,10 +538,9 @@ async def queue_continue(s, parent: Task, *, mode: str, sender: str | None, auto
         except InvalidRequestError:  # deleted while waiting for the lock
             raise HTTPException(404, "Task not found") from None
         root = parent.root_id or parent.id
-        active = (await s.execute(select(Task.id).where(
-            or_(Task.root_id == root, Task.id == root), Task.status.in_(Status.ACTIVE)).limit(1))).first()
-        if active is not None:
-            raise HTTPException(409, "A step of this thread is still active")
+        busy = await thread_busy_words(s, root, "A step of this thread is still active")
+        if busy is not None:
+            raise HTTPException(409, busy)
         can_resume = bool(parent.session_id) and sender == parent.created_by
         if mode == "resume" and not can_resume:
             raise HTTPException(
@@ -570,10 +576,9 @@ async def continue_task(task_id: str, request: Request, payload: ContinueCreate 
         # a live step: 409 before the snapshot (it would describe that step without its secrets);
         # the check under the lock below is the real serialisation
         root = parent.root_id or parent.id
-        active = (await s.execute(select(Task.id).where(
-            or_(Task.root_id == root, Task.id == root), Task.status.in_(Status.ACTIVE)).limit(1))).first()
-        if active is not None:
-            raise HTTPException(409, "A step of this thread is still active")
+        busy = await thread_busy_words(s, root, "A step of this thread is still active")
+        if busy is not None:
+            raise HTTPException(409, busy)
     worker = request.app.state.worker
     # Where the thread stands, saved before the step is queued and outside the
     # global follow-up lock (it runs git). The step is terminal, so it has no
@@ -606,6 +611,8 @@ async def delete_task(task_id: str, request: Request):
         p = request.state.principal
         task = await require_task(s, p, task_id)
         await _require_manage(s, p, task)
+        if task.status == Status.PAUSED:
+            raise HTTPException(409, PAUSED_STEP_WORDS)
         if task.status in Status.ACTIVE:
             raise HTTPException(409, "Cancel the task before deleting it")
         members, kept = [task], []
@@ -623,6 +630,8 @@ async def delete_task(task_id: str, request: Request):
         # deleting them would leave live workers writing to vanished rows.
         if any(m.status in Status.ACTIVE for m in members):
             raise HTTPException(409, "A step in this thread is still running; cancel it first")
+        if any(m.status == Status.PAUSED for m in members):
+            raise HTTPException(409, "A step in this thread is paused. Resume its run first.")
 
         deleted = {m.id for m in members}
         for k in kept:

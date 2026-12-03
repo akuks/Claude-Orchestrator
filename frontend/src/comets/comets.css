@@ -136,6 +136,14 @@
   white-space: nowrap;
   max-width: 220px;
 }
+.co-comet-item-paused {
+  color: var(--co-text-secondary);
+  border: 1px solid var(--co-border);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 .co-comet-item-stage {
   color: var(--co-text-secondary);
   white-space: nowrap;

@@ -1,3 +1,5 @@
+import dayjs from 'dayjs'
+import { parseTime } from '../time'
 // Client copy of the backend command check (backend/app/gates/spec.py), so the
 // editor can show a reason before save. The server stays the authority.
 const BAD = [
@@ -68,6 +70,27 @@ export function runStatusText(status) {
   if (RUN_STATUS_TEXT[status]) return RUN_STATUS_TEXT[status]
   const s = String(status || '').replace(/_/g, ' ').trim()
   return s ? s[0].toUpperCase() + s.slice(1) : 'Unknown'
+}
+
+// The tag on a run: a held run says who paused it. Held is decided by `held_at`, never by status.
+export function runTag(run, user) {
+  if (run?.held_at) {
+    return { text: run.held_by_id === user?.id ? 'Paused by you' : `Paused by ${run.held_by_name}`, color: 'default' }
+  }
+  return { text: runStatusText(run?.status), color: RUN_STATUS_COLOR[run?.status] }
+}
+
+// A step's status word on a held run: only the in-flight words become "Paused"; finished or other words stay.
+const IN_FLIGHT_WORDS = new Set(['Running', 'Waiting for approval', 'Interrupted — will continue'])
+export function heldWord(word, held) {
+  if (!word) return null
+  return held && IN_FLIGHT_WORDS.has(word) ? 'Paused' : word
+}
+
+// The banner for a held run, else null.
+export function heldText(run) {
+  if (!run?.held_at) return null
+  return `Paused by ${run.held_by_name} at ${dayjs(parseTime(run.held_at)).format('HH:mm')} — nothing is running or spending.`
 }
 
 // "step 2 of 5" for a run's position.

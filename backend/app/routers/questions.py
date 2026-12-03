@@ -14,13 +14,13 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import InvalidRequestError
 
 from ..access import require_task, task_visibility_clause
-from ..constants import Status
 from ..database import SessionLocal
 from ..launch import store as launch_store
 from ..decisions import proposals, validate as decision_validate
 from ..models import Task, TaskQuestion
 from ..questions import service as questions
 from ..resume.texts import ACCEPT_ANSWER, ANSWER_PROMPT
+from ..runpause import thread_busy_words
 from ..schemas import QuestionAnswer, QuestionLaunchItem, QuestionOut, TaskOut
 from .tasks import _manage_allowed, _require_manage, _step_from
 
@@ -103,10 +103,9 @@ async def answer_question(question_id: str, payload: QuestionAnswer, request: Re
             if q.status != "open":
                 raise HTTPException(409, f"The question is {q.status}")
             root = parent.root_id or parent.id
-            active = (await s.execute(select(Task.id).where(
-                or_(Task.root_id == root, Task.id == root), Task.status.in_(Status.ACTIVE)).limit(1))).first()
-            if active is not None:
-                raise HTTPException(409, "A step of this thread is still active")
+            busy = await thread_busy_words(s, root, "A step of this thread is still active")
+            if busy is not None:
+                raise HTTPException(409, busy)
             # the answer continues the THREAD: from its newest main-line step (not a dispatched child)
             newest = (await s.execute(select(Task).where(
                 or_(Task.root_id == root, Task.id == root), Task.origin != "agent")
