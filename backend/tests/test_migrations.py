@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import _alembic_cfg, _baseline_metadata, run_migrations
 
-HEAD = "0028"  # the latest revision
+HEAD = "0029"  # the latest revision
 
 
 def _tables(db) -> set[str]:
@@ -1129,3 +1129,47 @@ def test_migration_0028_upgrade_downgrade(scratch_url):
                 sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
 
     assert _inspect(url, check_down) == ("old", "0027")
+
+
+def test_migration_0029_upgrade_downgrade(scratch_url):
+    from alembic import command
+
+    url = scratch_url
+    command.upgrade(_alembic_cfg(url), "0028")
+
+    def old_rows(sc, insp):  # a build from before 0029
+        sc.exec_driver_sql(
+            "INSERT INTO projects (id, name, slug, directory, default_model, env, memory, memory_enabled, archived,"
+            " auto_review_prs, created_at) VALUES ('p29', 'p29', 'p29', '/x', 'sonnet', '{}', '', true, false, false,"
+            " CURRENT_TIMESTAMP)")
+        sc.exec_driver_sql(
+            "INSERT INTO project_builds (id, project_id, title, goal, created_at, updated_at)"
+            " VALUES ('b29', 'p29', 't', 'g', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")
+
+    _inspect(url, old_rows)
+    command.upgrade(_alembic_cfg(url), "0029")
+    new = ("source_workflow_id", "source_name", "source_stages", "source_budget_usd")
+
+    def check(sc, insp):
+        cols = {c["name"]: c for c in insp.get_columns("project_builds")}
+        assert set(new) <= set(cols)
+        for name in new:
+            assert cols[name]["nullable"], name
+        fks = {tuple(fk["constrained_columns"]) for fk in insp.get_foreign_keys("project_builds")}
+        assert ("source_workflow_id",) not in fks  # display only: deleting the workflow stays allowed
+        row = sc.exec_driver_sql(
+            "SELECT template, source_workflow_id, source_name, source_stages, source_budget_usd FROM project_builds"
+            " WHERE id='b29'").one()
+        return (tuple(row), sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
+
+    assert _inspect(url, check) == (("planned", None, None, None, None), "0029")
+    command.upgrade(_alembic_cfg(url), "0029")  # again: nothing to do
+    command.downgrade(_alembic_cfg(url), "0028")
+
+    def check_down(sc, insp):
+        names = {c["name"] for c in insp.get_columns("project_builds")}
+        assert not (set(new) & names)
+        return (sc.exec_driver_sql("SELECT title FROM project_builds WHERE id='b29'").scalar(),
+                sc.exec_driver_sql("SELECT version_num FROM alembic_version").scalar())
+
+    assert _inspect(url, check_down) == ("t", "0028")

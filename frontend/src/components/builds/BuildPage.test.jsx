@@ -156,6 +156,30 @@ describe('technical strings live under Details', () => {
   })
 })
 
+describe('a build from a saved workflow', () => {
+  const custom = base({ template: 'custom', source_name: 'My careful flow', source_workflow_id: 'wf-saved-42' })
+
+  it('names the workflow in plain words; its id is only under Details', async () => {
+    const c = await open(custom)
+    expect(q(c, 'build-kind').textContent).toBe('Each milestone runs through your workflow "My careful flow"')
+    expect(c.textContent).not.toContain('wf-saved-42')
+    expect(c.textContent).not.toContain('custom')
+    await click(c.querySelector('.ant-collapse-header'))
+    const body = q(c, 'build-details-body')
+    expect(body.textContent).toContain('KindMy careful flow')
+    expect(body.textContent).toContain('Saved workflow idwf-saved-42')
+  })
+
+  it('a built-in build shows no saved workflow', async () => {
+    const c = await open(base())
+    expect(q(c, 'build-kind')).toBeNull()
+    await click(c.querySelector('.ant-collapse-header'))
+    const body = q(c, 'build-details-body')
+    expect(body.textContent).toContain('Kindplanned')
+    expect(body.textContent).not.toContain('Saved workflow id')
+  })
+})
+
 describe('plan review', () => {
   const plan = base({
     status: 'plan_ready',

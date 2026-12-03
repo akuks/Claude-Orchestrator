@@ -17,6 +17,20 @@ def stage_kind(stage) -> str:
     return k if k in KINDS else "agent"
 
 
+INPUT = "{{input}}"
+
+
+def uses_input(stages) -> bool:
+    """At least one agent step's prompt holds {{input}} (where a run puts its input)."""
+    for st in stages or []:
+        if not isinstance(st, dict) or stage_kind(st) != "agent":
+            continue
+        for item in st.get("items") or []:
+            if isinstance(item, dict) and isinstance(item.get("prompt"), str) and INPUT in item["prompt"]:
+                return True
+    return False
+
+
 def check_command(cmd: str) -> str:
     if not isinstance(cmd, str):
         raise ValueError("a command must be text")

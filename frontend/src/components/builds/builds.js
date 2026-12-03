@@ -6,6 +6,8 @@ export const TEMPLATE_OPTIONS = [
   { value: 'ui', label: 'UI change', hint: 'Like a software change, with a screens check at the end of each milestone.' },
 ]
 
+export const SAVED_HINT = "Each milestone runs through this workflow. The build keeps a copy, so later edits to the workflow don't change this build."
+
 export const STOP_OPTIONS = [
   { value: 'ends', label: 'Only at the plan and the end' },
   { value: 'milestone', label: 'After every milestone' },

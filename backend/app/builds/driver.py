@@ -143,11 +143,16 @@ async def live_spend(s, build) -> tuple[float, dict[str, float]]:
 
 
 async def _actor(s, build) -> User | None:
-    """The acting user when they are active and still at least contributor on the project, else None."""
+    """The acting user when they are active and still at least contributor on the project, else None. A build from
+    a saved workflow also needs them to work on every project its agents belong to (as at Start)."""
+    from .service import build_may_use
+
     user = await s.get(User, build.created_by) if build.created_by else None
     if user is None or not user.active:
         return None
     if await project_role(s, Principal(user), build.project_id) is None:
+        return None
+    if not await build_may_use(s, user, build):
         return None
     return user
 

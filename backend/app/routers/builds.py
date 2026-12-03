@@ -26,6 +26,8 @@ class BuildCreate(BaseModel):
     template: str = DEFAULT_TEMPLATE
     stop_mode: str = DEFAULT_STOP_MODE
     budget_usd: Optional[float] = None
+    # One of the person's saved workflows instead of a built-in template (template is then ignored).
+    workflow_id: Optional[str] = None
 
 
 class BuildPatch(BaseModel):
@@ -54,9 +56,9 @@ class RetryBody(BaseModel):
 
 
 _FIELDS = ("id", "project_id", "created_by", "title", "goal", "status", "stop_mode", "template", "test_command",
-           "started_empty", "budget_usd", "spent_usd", "plan_task_id", "plan_raw", "milestones", "current",
-           "final_task_id", "past_task_ids", "waiting_reason", "waiting_kind", "resume_status", "log", "version", "created_at",
-           "updated_at", "finished_at")
+           "started_empty", "source_workflow_id", "source_name", "budget_usd", "spent_usd", "plan_task_id",
+           "plan_raw", "milestones", "current", "final_task_id", "past_task_ids", "waiting_reason", "waiting_kind",
+           "resume_status", "log", "version", "created_at", "updated_at", "finished_at")
 
 
 def _val(v):
@@ -164,7 +166,7 @@ async def start_build(project_id: str, payload: BuildCreate, request: Request):
         try:
             build, fx = await svc.start_build(
                 s, user, project, title=payload.title, goal=payload.goal, template=payload.template,
-                stop_mode=payload.stop_mode, budget_usd=payload.budget_usd)
+                stop_mode=payload.stop_mode, budget_usd=payload.budget_usd, workflow_id=payload.workflow_id)
         except svc.BuildError as e:
             raise HTTPException(e.status_code, e.detail) from None
         build_id = build.id

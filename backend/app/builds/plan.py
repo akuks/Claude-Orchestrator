@@ -10,6 +10,7 @@ from ..redaction import clean_text
 from ..workflow_templates import TEMPLATES as WF_TEMPLATES
 from ..workflow_templates import extract_json_block
 from . import (
+    CUSTOM_TEMPLATE,
     M_DONE,
     M_PENDING,
     M_SKIPPED,
@@ -102,9 +103,13 @@ def parse_plan(text: str) -> tuple[dict | None, str | None]:
     return {"test_command": test_command, "milestones": milestones}, None
 
 
-def plan_prompt(build) -> str:
-    """The planning task's prompt (Planner, read-only)."""
-    tpl = WF_TEMPLATES.get(build.template) or WF_TEMPLATES["planned"]
+def plan_prompt(build, description: str | None = None) -> str:
+    """The planning task's prompt (Planner, read-only). A build from a saved workflow names that workflow (its name
+    at Start) and `description`, the saved workflow's description when it has one."""
+    if build.template == CUSTOM_TEMPLATE:
+        tpl = {"name": build.source_name, "description": (description or "").strip() or "a saved workflow"}
+    else:
+        tpl = WF_TEMPLATES.get(build.template) or WF_TEMPLATES["planned"]
     setup = (
         "The project folder is empty: the first milestone sets the project up (its layout, tooling and a first "
         "test), and its done_when must say that the test command runs.\n"
