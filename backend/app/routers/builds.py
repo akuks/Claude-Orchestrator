@@ -15,7 +15,7 @@ from ..builds import DEFAULT_STOP_MODE, DEFAULT_TEMPLATE
 from ..builds import driver
 from ..builds import service as svc
 from ..database import SessionLocal
-from ..models import Project, ProjectBuild, Task, User, Workflow
+from ..models import Project, ProjectBuild, Task, User
 
 router = APIRouter(tags=["builds"])
 
@@ -56,9 +56,9 @@ class RetryBody(BaseModel):
 
 
 _FIELDS = ("id", "project_id", "created_by", "title", "goal", "status", "stop_mode", "template", "test_command",
-           "started_empty", "source_workflow_id", "source_name", "budget_usd", "spent_usd", "plan_task_id", "plan_raw", "milestones", "current",
-           "final_task_id", "past_task_ids", "waiting_reason", "waiting_kind", "resume_status", "log", "version", "created_at",
-           "updated_at", "finished_at")
+           "started_empty", "source_workflow_id", "source_name", "budget_usd", "spent_usd", "plan_task_id",
+           "plan_raw", "milestones", "current", "final_task_id", "past_task_ids", "waiting_reason", "waiting_kind",
+           "resume_status", "log", "version", "created_at", "updated_at", "finished_at")
 
 
 def _val(v):
@@ -154,22 +154,6 @@ async def list_builds(project_id: str, request: Request):
         return [await _out(s, p, b, role, full=False) for b in rows]
 
 
-NOT_YOURS = "This workflow uses agents from a project you do not work on, so it cannot run in your build."
-
-
-async def _may_use(s, p, build: ProjectBuild) -> None:
-    """A build from a saved workflow needs what running that workflow needs: a contributor role on every project
-    its steps touch (its agents' projects). Nothing is committed when it is refused."""
-    from .workflows import workflow_projects
-
-    wf = await s.get(Workflow, await svc.hidden_workflow_id(s, build))
-    for pid in await workflow_projects(s, wf):
-        try:
-            await require_project_role(s, p, pid)
-        except HTTPException:
-            raise HTTPException(403, NOT_YOURS) from None
-
-
 @router.post("/projects/{project_id}/builds", status_code=201)
 async def start_build(project_id: str, payload: BuildCreate, request: Request):
     p = request.state.principal
@@ -185,8 +169,6 @@ async def start_build(project_id: str, payload: BuildCreate, request: Request):
                 stop_mode=payload.stop_mode, budget_usd=payload.budget_usd, workflow_id=payload.workflow_id)
         except svc.BuildError as e:
             raise HTTPException(e.status_code, e.detail) from None
-        if payload.workflow_id is not None:
-            await _may_use(s, p, build)
         build_id = build.id
         await _commit(s)
     await svc.apply_effects(fx, request.app.state.worker, request.app.state.workflow_runner)

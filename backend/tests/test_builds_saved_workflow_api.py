@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from app.database import SessionLocal
 from app.models import Agent, ProjectBuild
-from test_builds_api import _no_driver, world  # noqa: F401 - fixtures
+from test_builds_api import _no_driver, _set, world  # noqa: F401 - fixtures
 
 NO_INPUT = "This workflow never uses the run input ({{input}}), so a milestone's text would never reach it."
 
@@ -103,3 +103,21 @@ def test_a_workflow_using_another_projects_agent_needs_a_role_there(world):
     r = w["admin"].post(f"/projects/{w['pid']}/builds",
                         json={"title": "Todo app", "goal": "A todo app.", "workflow_id": wf["id"]})
     assert r.status_code == 201, r.text
+
+
+def test_take_over_through_the_api_needs_a_role_on_the_workflows_projects(world):
+    w = world
+    elsewhere = w["admin"].post("/projects", json={"name": f"swt-{_uid()}"}).json()["id"]
+    r = w["admin"].put(f"/projects/{elsewhere}/members", json=[
+        {"subject_type": "user", "subject_id": w["c"].user_id, "role": "contributor"}])
+    assert r.status_code == 200, r.text
+    wf = _workflow(w["admin"], _agent(elsewhere)["id"])
+    r = _post(w, workflow_id=wf["id"])
+    assert r.status_code == 201, r.text
+    bid = r.json()["id"]
+    _set(bid, status="waiting", waiting_kind="creator_lost", resume_status="planning",
+         waiting_reason="The person who started this build can no longer work on this project")
+    r = w["other"].post(f"/builds/{bid}/take-over")
+    assert (r.status_code, r.json()["detail"]) == (403, ("This workflow uses agents from a project you do not work "
+                                                         "on, so it cannot run in your build."))
+    assert w["c"].get(f"/builds/{bid}").json()["created_by"] == w["c"].user_id
