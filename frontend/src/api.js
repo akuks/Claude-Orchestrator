@@ -367,6 +367,7 @@ export const STATUS_COLORS = {
   completed: 'success',
   failed: 'error',
   cancelled: 'default',
+  paused: 'default',
 }
 
 export const PRIORITY_COLORS = {

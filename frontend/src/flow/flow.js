@@ -492,6 +492,7 @@ const STATUS_MAP = {
   awaiting_approval: 'waiting',
   budget: 'waiting',
   held: 'held',
+  paused: 'held', // a task a person's pause stopped
   stopped: 'stopped',
   failed: 'failed',
   rejected: 'failed',

@@ -28,7 +28,7 @@ vi.mock('../components/TaskDetail', () => ({
 
 import { api } from '../api'
 import RunView, { totalsLine } from './RunView'
-import { canManageRun, defaultTaskFor, failedStepIndex, earlierAttemptTasks, runStages, stageState, tasksOfStage } from './runStages'
+import { canManageRun, defaultTaskFor, failedStepIndex, earlierAttemptTasks, isTaskActive, runStages, stageState, tasksOfStage } from './runStages'
 
 const err = (status, msg = 'x') => Object.assign(new Error(msg), { status })
 const t = (id, stage_index, status, extra = {}) => ({ id, stage_index, status, title: id, ...extra })
@@ -969,5 +969,13 @@ describe('RunView: reserve holds, stopped branches, run again', () => {
     await act(async () => boxes[2].click())
     await flush()
     expect(c.querySelector('[data-testid="run-rerun-btn"]')).not.toBeNull() // C finished
+  })
+})
+
+describe('isTaskActive', () => {
+  it('counts a paused step as not done yet (it is held with its run)', () => {
+    expect(isTaskActive({ status: 'paused' })).toBe(true)
+    expect(isTaskActive({ status: 'running' })).toBe(true)
+    expect(isTaskActive({ status: 'completed' })).toBe(false)
   })
 })

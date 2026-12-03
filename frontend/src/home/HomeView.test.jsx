@@ -184,3 +184,18 @@ describe('HomeView: Questions and Open handoffs', () => {
     expect(panel(c, 'home-handoffs').querySelector('[data-testid="continue-button"]')).toBeNull()
   })
 })
+
+describe('HomeView: a paused live run', () => {
+  it('says who paused it, like the runs list', async () => {
+    const run = (id, extra) => ({ kind: 'run', id, title: `Run ${id}`, status: 'running', created_at: '2026-12-03T10:00:00Z',
+      stages: [{ name: 'Dev', state: 'current', task_count: 1 }], ...extra })
+    api.liveRuns.mockImplementation(async () => [
+      run('r1', { held_at: '2026-12-03T10:05:00Z', held_by_id: 'u2', held_by_name: 'Bo' }),
+      run('r2', { held_at: '2026-12-03T10:05:00Z', held_by_id: 'u1', held_by_name: 'Me' }),
+      run('r3'),
+    ])
+    const c = await mount()
+    const tags = [...c.querySelectorAll('[data-testid="comet-paused"]')].map((x) => x.textContent)
+    expect(tags).toEqual(['Paused by Bo', 'Paused by you'])
+  })
+})

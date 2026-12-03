@@ -5,6 +5,7 @@ import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 import { api } from '../api'
 import { layoutComets } from '../comets/layout'
+import { runTag } from '../gates/gates'
 import Comets3D from '../comets/Comets3D'
 import { displayName, greetingFor, parseTime, useHomeData } from './useHomeData'
 import QuestionsSection from '../questions/QuestionsSection'
@@ -74,7 +75,12 @@ export default function HomeView({ user, navigate, onOpenCredentials, onApproval
     refreshSignal,
   })
   const [approving, setApproving] = useState(null)
-  const { comets, overflow } = useMemo(() => layoutComets(live), [live])
+  const { comets, overflow } = useMemo(() => {
+    const laid = layoutComets(live)
+    // a run a person paused says who, as on the runs list
+    const comets = laid.comets.map((c) => (c.held_at ? { ...c, pausedTag: runTag(c, user).text } : c))
+    return { ...laid, comets }
+  }, [live, user])
 
   // Task approvals only: action requests are reviewed on their full card
   // (Ruling R27), never approved from a one-line row.

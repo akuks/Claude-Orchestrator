@@ -630,7 +630,8 @@ export default function TaskDetail({ taskId, onClose, onChanged, onOpenTask, onO
     }
   }
 
-  const isActive = task && ['queued', 'running', 'awaiting_approval'].includes(task.status)
+  // a paused step is held with its run: not done yet (no follow-up beside it)
+  const isActive = task && ['queued', 'running', 'awaiting_approval', 'paused'].includes(task.status)
   const canFollowUp = task && !isActive && task.session_id
 
   const actions = (
@@ -696,7 +697,7 @@ export default function TaskDetail({ taskId, onClose, onChanged, onOpenTask, onO
           const done = thread.filter((t) => t.status === 'completed').length
           const failed = thread.filter((t) => t.status === 'failed').length
           const active = thread.filter((t) =>
-            ['queued', 'running', 'awaiting_approval'].includes(t.status)
+            ['queued', 'running', 'awaiting_approval', 'paused'].includes(t.status)
           ).length
           return (
             <div style={{ marginBottom: 12 }}>
@@ -956,7 +957,9 @@ export default function TaskDetail({ taskId, onClose, onChanged, onOpenTask, onO
         </Space.Compact>
       ) : (
         <Typography.Text type="secondary">
-          {isActive
+          {task?.status === 'paused'
+            ? 'This step is paused. Resume its run first.'
+            : isActive
             ? 'Available once this run finishes.'
             : 'This task has no resumable session to continue.'}
         </Typography.Text>
