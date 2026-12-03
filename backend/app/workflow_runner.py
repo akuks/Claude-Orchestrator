@@ -1553,6 +1553,11 @@ class WorkflowRunner:
             if rid not in active and not self._locks[rid].locked():
                 self._locks.pop(rid, None)
                 self._lock_loops.pop(rid, None)
+        for rid in list(self._hold_locks):  # the Pause / Resume locks the same way (a held one is kept)
+            lk = self._hold_locks.get(rid)
+            if rid not in active and lk is not None and not lk.locked():
+                self._hold_locks.pop(rid, None)
+                self._hold_lock_loops.pop(rid, None)
         for key in list(self._ended):
             if key[0] not in active:
                 self._ended.pop(key, None)

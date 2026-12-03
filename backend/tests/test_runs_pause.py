@@ -362,6 +362,34 @@ def test_resume_right_after_pause_waits_for_the_pause_to_finish(fakes, agents):
     asyncio.run(go())
 
 
+def test_tick_forgets_pause_resume_locks_of_runs_no_longer_active(fakes, agents):
+    """Fix round 1: the per-run Pause / Resume locks are pruned like the run locks (a held one is kept)."""
+
+    async def go():
+        r = WorkflowRunner(FakeWorker(), 999)
+
+        async def no_advance(rid, first=False):
+            return None
+
+        r._advance = no_advance
+        live = await _make_run([dev(agents[0])])
+        async with SessionLocal() as s:
+            (await s.get(WorkflowRun, live)).status = "running"
+            await s.commit()
+        gone, busy = uuid.uuid4().hex, uuid.uuid4().hex
+        for rid in (live, gone, busy):
+            r._hold_lock(rid)
+        await r._hold_lock(busy).acquire()
+        await r._tick()
+        assert gone not in r._hold_locks and gone not in r._hold_lock_loops
+        assert live in r._hold_locks and busy in r._hold_locks and busy in r._hold_lock_loops
+        r._hold_lock(busy).release()
+        await r._tick()
+        assert busy not in r._hold_locks
+
+    asyncio.run(go())
+
+
 def test_pause_twice_and_pause_finished_are_refused(fakes, agents):
     async def go():
         r = WorkflowRunner(FakeWorker(), 999)
