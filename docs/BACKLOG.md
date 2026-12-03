@@ -30,6 +30,8 @@ Workflow runs and checks:
 - [ ] Side-by-side agents in one step can together go over the spending limit (5c).
 - [ ] An exported fix-it agent is saved as an id, so importing on another server fails (5c).
 - [ ] `{{prev}}` and `{{stageN.name}}` can carry check summaries across projects (5a, 5c).
+- [ ] A resumed step's usage row can miss one segment's estimate: cancelled during a retry backoff (the failed segment) or cancelled while queued again after a restart recovery (the cut-off segment); the step total misses the second too.
+- [ ] A reject reason that is refused (422) shows the raw validator message ("Value error, …") on the screen (5a).
 - [ ] Retry can race with stopping the other branches (7b); two agents in one project share the folder (7b).
 - [ ] The screen's check-command test is stricter than the server's (5a).
 - [ ] Checks aren't sandboxed: plain `ssh` in a check still sees `~/.ssh` (5a).
@@ -39,6 +41,7 @@ Workflow runs and checks:
 
 Launch list, decisions, helpers:
 - [ ] Launch-list edits are lost after a restart recovery (5b); the modal forgets the item after a failed create (5b).
+- [ ] Admin setting the launch date or critical paths (`PUT /projects/{id}/launch`) on a project that doesn't exist gets a 409 or a foreign-key error, not 404 (5b).
 - [ ] No "Suggest" button for people, REST only (4b); the Decisions badge only refreshes when the project changes (4b); the 3-per-task and 50-pending caps can be passed by two requests at once (4b).
 - [ ] Shell commands aren't checked against outside-CAN or wildcard CANNOT globs, only file tools are (4c).
 - [ ] No notes before shell-command edits (4a); "Make this a rule" is a text match (4a).
