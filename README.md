@@ -1863,7 +1863,8 @@ run. See [Workflow run control](#workflow-run-control).
 - **What kind of change:** **Planned change** (default), **Software change** or **UI change**: the built-in
   workflows of the same names. Or **One of your saved workflows**: every milestone runs through a copy of it taken
   at Start (its agents and prompts as written, its checks on the build's project, a check named `Test` runs the
-  build's test command), so later edits to the workflow, or deleting it, don't change the build; at least one of
+  build's test command, and when there is no test command the `Test` check is left out and `{{stageN}}` references
+  in prompts are renumbered to the same steps), so later edits to the workflow, or deleting it, don't change the build; at least one of
   its steps must use `{{input}}`, where the milestone's text goes.
 - **Stop for me:** *Only at the plan and the end*, *After every milestone* (default), or *At every approval step*.
 - **Spending limit** (optional). The build waits when it is reached; each milestone's run limit is fixed when it

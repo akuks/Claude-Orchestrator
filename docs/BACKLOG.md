@@ -11,7 +11,6 @@ From project builds (PR #41):
 
 ## 2. Next: features
 
-- [ ] **Your own saved workflows can drive a project build** (today only the built-in templates can).
 - [ ] **Milestones side by side** in a project build. Risky: two agents can edit the same files. Wait until builds have been tried for real.
 
 ## 3. Needs a decision from the owner
@@ -38,6 +37,8 @@ Workflow runs and checks:
 - [ ] A reject reason made only of control characters answers 409 (5a); the screen's check-command test is stricter than the server's (5a).
 - [ ] Checks aren't sandboxed: plain `ssh` in a check still sees `~/.ssh` (5a).
 - [ ] Critical-path risk is a plain text match, so short prefixes match too much (5c).
+- [ ] A project build from a saved workflow refuses to start when a check's fix-it agent belongs to another project, because the build moves every check onto its own project.
+- [ ] A build from a saved workflow reads the workflow's description live for its planning prompt (no copy is kept), so Plan again after an edit uses the new description, or "a saved workflow" once it is deleted.
 
 Launch list, decisions, helpers:
 - [ ] Admin adding a launch item to a project that doesn't exist gets a 500 (5b); edits are lost after a restart recovery (5b); the modal forgets the item after a failed create (5b).
