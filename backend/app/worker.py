@@ -333,7 +333,8 @@ class WorkerManager:
         if proc is None:  # a paused step has no run and no queue entry: it ends here
             async with SessionLocal() as s:
                 task = await s.get(Task, task_id)
-                if task is not None and task.status == Status.PAUSED:
+                # (the mark gone: a pause wind-down ended it while this read was at work)
+                if task is not None and task.status == Status.PAUSED and task_id in self._cancelled:
                     self._pausing.discard(task_id)
                     await self._end_cancelled_queued(s, task)
 
@@ -1292,11 +1293,28 @@ class WorkerManager:
                                spent_before=self._spent_before(t.recovery) + segment)
                 await s.commit()
         if not cancelled:
+            cancelled = await self._end_if_cancelled_paused(task_id)
+        if not cancelled:
             await emit("paused", {"at": record["at"], "why": PAUSE_WHY, "in_flight": len(record["in_flight"])})
         self._usage_spool.pop(task_id, None)
         self._run_ctx.pop(task_id, None)
         self._run_edits.pop(task_id, None)
         self._pausing.discard(task_id)
+
+    async def _end_if_cancelled_paused(self, task_id: str) -> bool:
+        """Cancel landed while a paused row was being committed (its read saw the row still `running`, so it
+        ended nothing and only its mark is left): the row ends cancelled now, only while it is `paused`.
+        True when it was ended here."""
+        if task_id not in self._cancelled:
+            return False
+        async with SessionLocal() as s:
+            t = await s.get(Task, task_id)
+            # the mark checked again after the read: whoever drops it first ends the row (cancel() too)
+            if t is None or t.status != Status.PAUSED or task_id not in self._cancelled:
+                return False
+            self._pausing.discard(task_id)
+            await self._end_cancelled_queued(s, t)
+        return True
 
     async def _park_if_paused(self, task_id: str) -> bool:
         """On pickup: a paused step, one a person is pausing, or a step of a held run stays (or becomes)
@@ -1378,6 +1396,8 @@ class WorkerManager:
                         t.resume_session_id = session_id
                     t.status = Status.QUEUED
                 await s.commit()
+        if held and await self._end_if_cancelled_paused(task_id):
+            return "cancelled"
         if held:
             try:
                 await self._emit_offline(task_id, "paused", {"at": record["at"], "why": PAUSE_WHY,

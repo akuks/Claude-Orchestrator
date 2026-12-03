@@ -585,6 +585,47 @@ def test_cancel_during_a_held_recovery_ends_the_step_cancelled(client, monkeypat
     assert get_task(tid).status == "cancelled" and tid not in w._cancelled
 
 
+def _cancel_lands_at_park(monkeypatch, w, tid):
+    """Cancel lands while the paused row is being committed: cancel() read the row still `running` (so it
+    ended nothing) and only its mark is left."""
+    real = type(w)._park_row
+
+    def park(t, *a, **kw):
+        real(t, *a, **kw)
+        if t.id == tid:
+            w._cancelled.add(tid)
+
+    monkeypatch.setattr(type(w), "_park_row", staticmethod(park))
+
+
+def test_cancel_while_the_paused_row_commits_ends_the_step_cancelled(client, tmp_path, monkeypatch):
+    """Backlog A: a cancel mark left after _stop_for_pause committed the paused row ends it cancelled."""
+    owner = _owner(client)
+    tid = mk_task(status="queued", prompt="stay [hang]", created_by=owner.user_id, workspace_dir=str(tmp_path))
+    w = worker()
+    _cancel_lands_at_park(monkeypatch, w, tid)
+    submit(tid)
+    assert wait_for(lambda: get_task(tid).status == "running" and get_task(tid).session_id)
+    portal().call(w.pause, tid)
+    assert wait_for(lambda: get_task(tid).status == "cancelled"), get_task(tid).status
+    time.sleep(0.3)
+    t = get_task(tid)
+    assert t.status == "cancelled" and t.completed_at is not None
+    assert tid not in w._cancelled and tid not in w._pausing
+
+
+def test_cancel_while_a_held_recovery_parks_ends_the_step_cancelled(client, monkeypatch):
+    """Backlog A: the same after recover()'s held branch committed the paused row."""
+    rid = mk_run(held=True)
+    tid = mk_task(workflow_run_id=rid)
+    w = worker()
+    _cancel_lands_at_park(monkeypatch, w, tid)
+    out, held = _recover_live(tid)
+    assert held == []
+    t = get_task(tid)
+    assert t.status == "cancelled" and t.completed_at is not None and tid not in w._cancelled
+
+
 def test_exit_zero_without_a_result_at_pause_is_paused_not_completed(client, tmp_path):
     """I4: a claude that handles SIGTERM and exits 0 without a `result` event did not finish its step."""
     owner = _owner(client)
