@@ -263,6 +263,13 @@ skipped several releases runs each of them in turn. **Take your usual database b
 first** whenever an entry names a migration. The server must stay a single process (no
 `--workers`, no replicas). Each entry links to its feature section for the details.
 
+### Migration 0028: pause a run
+
+- **Migration `0028`** adds three columns to `workflow_runs` (`held_by_id`, `held_by_name`, `held_at`) and a task
+  status `paused`. Take a backup first. It changes no existing rows.
+- **Nothing pauses by itself.** A run stops only when a person presses **Pause**. See
+  [Workflow run control](#workflow-run-control).
+
 ### Migration 0027: project builds
 
 - **Migration `0027`** adds the table for project builds and a hidden marker on workflows (`workflows.build_id`).
@@ -1580,7 +1587,7 @@ applies. The diff is hashed, never stored or shown.
 
 ## Workflow run control
 
-Four things on a workflow run, all on the run's own page.
+Five things on a workflow run, all on the run's own page.
 
 - **Approve ahead.** A person who may manage the run (its starter, an admin, a maintainer of
   a project it touches) can approve an "Ask a person" step before the run gets there, and
@@ -1603,6 +1610,19 @@ Four things on a workflow run, all on the run's own page.
   checks hold the folder) or "Interrupted — will continue" (its process is gone and it is about to
   be resumed) when that is so; the step's tag and the run box's label use the server's word
   (Running, Waiting its turn, Waiting for approval, Failed, Interrupted — will continue).
+- **Pause and resume.** Whoever may cancel a run may pause it and resume it (`POST /workflows/runs/{id}/pause`
+  and `/resume`). Pause stops the agent steps (their processes are stopped and the tasks read `paused`) and the check
+  commands, lets go of the project locks, and takes queued steps out of the line. A paused step is never marked
+  failed, no retry or restart is counted, and a stopped check is not counted as a failed try. While the run is
+  paused, approvals, "Allow and run" and budget raises are recorded but nothing starts, and a server restart keeps
+  it paused. **Cancel** still works and ends the paused steps. A run that is already paused or already finished
+  answers "This run is already paused." or "This run has already finished."; resuming a run that is not paused
+  answers "This run is not paused.". **Resume** continues each agent step in its own Claude conversation with the
+  note "A person paused this step; carry on from where you stopped." When that conversation cannot be continued, the
+  step starts a new one with a record of where it stopped, and the run log says "<step>: started a new conversation"
+  (the reason is under Details). Check steps run again from the start. A step that fixes failed checks waits for the
+  project's check lock if another run took the folder while paused. A build's own run can be paused too (see
+  [Project builds](#project-builds)); Retry stays refused for it.
 
 The handoff card also lists "Re-check before acting" items (note lines of the form
 `Caution: … | measured: … | check again before acting`) and shows the newest 5 files, with the
@@ -1822,6 +1842,15 @@ with the buttons for that reason:
 
 People who are not contributors on the project see the build and the banner but no action buttons. The person who
 started the build, or a maintainer, can stop it.
+
+### Pause and resume
+
+**Pause** on a running build also pauses the run of the milestone that is going; no new milestone starts, and the
+banner says "No new milestone will start until you resume." **Resume** on the build resumes that run too, whoever
+paused it. A build can only be paused while it is running. A milestone's run can also be paused from its own run page;
+that leaves the build's status alone, and the build page says "Its current run is paused by <name>" with **Resume the
+run** (shown only when the build itself is not paused) and a link to the run. Retry stays refused for a build's
+run. See [Workflow run control](#workflow-run-control).
 
 ### Choices at the start
 
@@ -2789,6 +2818,11 @@ are, treat what they show as unconfirmed. Tick them off on your first live runs.
     and that the final review lists real gaps you can turn into new milestones. Also stop and restart the server in
     the middle of a milestone and check that the build carries on without starting that milestone twice.
     ([Project builds](#project-builds))
+20. **Pause and resume:** pause a run with real agents mid-step and mid-check, and look at the project's processes
+    (the step's `claude` should be stopped, not killed); resume and check that each agent carries on in its own
+    conversation, and that a step whose conversation cannot be continued starts a new one and says so in the run
+    log. Also pause and resume a running build, and stop and restart the server while a run is paused.
+    ([Workflow run control](#workflow-run-control))
 
 ---
 
