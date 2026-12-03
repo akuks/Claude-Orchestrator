@@ -86,7 +86,7 @@ export function banner(build) {
     case 'limit':
       return { tone: 'warning', title: 'The spending limit is reached', text: 'Raise the spending limit to carry on, or stop the build.', actions: ['raise-limit', 'continue', 'cancel'] }
     case 'creator_lost':
-      return { tone: 'warning', title: 'Nobody is running this build', text: 'The person who started this build can no longer work on this project. Take over to carry on as yourself.', actions: ['take-over'] }
+      return { tone: 'warning', title: 'Nobody is running this build', text: `${reason || 'The person who started this build can no longer work on this project'}. Take over to carry on as yourself.`, actions: ['take-over'] }
     default:
       return { tone: 'warning', title: 'The build is waiting for you', text: reason || 'Open the build to see what it needs.', actions: [] }
   }
