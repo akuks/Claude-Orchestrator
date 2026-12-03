@@ -53,6 +53,7 @@ the stage's {{prev}} text for gate and approval stages.
 
 import asyncio
 import logging
+import math
 import os
 import re
 import uuid
@@ -269,13 +270,26 @@ async def _stage_outputs(s, run: WorkflowRun, up_to_stage: int,
 
 
 async def _spent(s, run) -> float:
-    """Sum of total_cost_usd over every task of the run (every attempt); None counts as 0."""
+    """Sum of total_cost_usd over every task of the run (every attempt); None counts as 0. A step not done
+    yet (paused, or resumed and running) adds what its paused segments cost (its record's ``spent_before``,
+    folded into its total_cost_usd when it ends)."""
     v = (
         await s.execute(
             select(func.coalesce(func.sum(Task.total_cost_usd), 0.0)).where(Task.workflow_run_id == run.id)
         )
     ).scalar()
-    return float(v or 0.0)
+    held = (await s.execute(select(Task.recovery).where(
+        Task.workflow_run_id == run.id, Task.status.in_(list(Status.BUSY)), Task.recovery.is_not(None)))
+    ).scalars().all()
+    return float(v or 0.0) + sum(_spent_before(rec) for rec in held)
+
+
+def _spent_before(rec) -> float:
+    try:
+        v = float(rec.get("spent_before") or 0) if isinstance(rec, dict) else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    return v if math.isfinite(v) and v > 0 else 0.0
 
 
 async def _budget_ok(s, run) -> tuple[bool, float | None, float | None]:
@@ -1122,7 +1136,7 @@ class WorkflowRunner:
                     raise ValueError(PAUSE_ALREADY)
                 who = _user_name(user)
                 run.held_by_id = getattr(user, "id", None)
-                run.held_by_name = who
+                run.held_by_name = who[:200]  # (the column's size; a name can be a long email)
                 run.held_at = _now()
                 stopped = set()
                 for i in range(len(run.stages or [])):
@@ -1672,8 +1686,11 @@ class WorkflowRunner:
             post = _Post()
             # A step a pause stopped that is still parked once the hold is gone (it was winding
             # down at Resume, or parked on pickup as Resume landed): queued again after the lock.
-            post.resumes = await _fixers_locked(s, run, list((await s.execute(select(Task.id).where(
-                Task.workflow_run_id == run.id, Task.status == Status.PAUSED))).scalars().all()))
+            # Only a step's current attempt (a fix task carries its gate's): an older attempt's task stays put.
+            paused = (await s.execute(select(Task.id, Task.stage_index, Task.stage_attempt).where(
+                Task.workflow_run_id == run.id, Task.status == Status.PAUSED))).all()
+            post.resumes = await _fixers_locked(s, run, [
+                tid for tid, j, att in paused if j is None or (att or 0) == _attempt(run, j)])
 
             if run.status == RUN_PENDING:
                 # Claim the run atomically: start_run (request path) and the
@@ -1825,7 +1842,7 @@ class WorkflowRunner:
         statuses = [t.status for t in tasks]
         bad = any(x in (Status.FAILED, Status.CANCELLED) for x in statuses)
         if bad and self._auto_retry_due(run, i, st, statuses):
-            if not any(x in Status.ACTIVE for x in statuses):
+            if not any(x in Status.BUSY for x in statuses):  # a paused sibling is still in flight
                 _new_attempt(run, i, auto=True)  # no status now: _schedule starts it again
                 return
             bad = False  # wait for the siblings to end, then retry

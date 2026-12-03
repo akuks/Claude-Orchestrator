@@ -636,3 +636,85 @@ def test_resumed_fix_task_waits_for_the_folder_another_run_took(fakes):
         assert run.status == "completed" and fakes.calls == ["chk", "other", "chk"]
 
     asyncio.run(go())
+
+
+# ---- fix wave (final review) -------------------------------------------------------------------------
+
+
+def test_spent_counts_a_paused_steps_cost(fakes, agents):
+    """I3: what a paused (or resumed, still running) step's stopped segments cost counts for the run's
+    budget; once the step ended it is in its total_cost_usd (counted there, once)."""
+
+    async def go():
+        r = WorkflowRunner(FakeWorker(), 999)
+        rid = await _make_run([dev(agents[0])], budget=5.0)
+        await r.start_run(rid)
+        await _set_tasks(rid, 0, Status.PAUSED, recovery={"paused": True, "spent_before": 0.3})
+        async with SessionLocal() as s:
+            assert abs(await wr._spent(s, await s.get(WorkflowRun, rid)) - 0.3) < 1e-9
+        await _set_tasks(rid, 0, Status.RUNNING)
+        async with SessionLocal() as s:
+            assert abs(await wr._spent(s, await s.get(WorkflowRun, rid)) - 0.3) < 1e-9
+        await _set_tasks(rid, 0, Status.COMPLETED, total_cost_usd=0.5, recovery={"paused": True, "spent_before": 0.0})
+        async with SessionLocal() as s:
+            assert abs(await wr._spent(s, await s.get(WorkflowRun, rid)) - 0.5) < 1e-9
+
+    asyncio.run(go())
+
+
+def test_resume_queues_only_the_current_attempts_paused_steps(fakes, agents):
+    """M2: a paused task of an older attempt of the step is not queued again at the next tick."""
+
+    async def go():
+        w = FakeWorker()
+        r = WorkflowRunner(w, 999)
+        rid = await _make_run([dev(agents[0])])
+        await r.start_run(rid)
+        [t] = await _tasks(rid, 0)
+        await _set_tasks(rid, 0, Status.PAUSED, stage_attempt=0)
+        async with SessionLocal() as s:  # the step moved on to attempt 1 (its new task runs)
+            run = await s.get(WorkflowRun, rid)
+            wr._put_state(run, 0, {**wr.get_state(run, 0), "attempt": 1})
+            await s.commit()
+        await r._advance(rid)
+        assert t.id not in w.resumed
+
+    asyncio.run(go())
+
+
+def test_auto_retry_waits_for_a_paused_sibling(fakes, agents):
+    """M2: a failed task with a paused sibling: the step's auto-retry waits (the paused one is in flight)."""
+    a, b = agents
+
+    async def go():
+        r = WorkflowRunner(FakeWorker(), 999)
+        rid = await _make_run([{"name": "Dev", "auto_retry": True,
+                                "items": [{"agent": a, "prompt": "x"}, {"agent": b, "prompt": "y"}]}])
+        await r.start_run(rid)
+        t1, t2 = await _tasks(rid, 0)
+        async with SessionLocal() as s:
+            for tid, st in ((t1.id, Status.FAILED), (t2.id, Status.PAUSED)):
+                (await s.get(Task, tid)).status = st
+            await s.commit()
+        async with SessionLocal() as s:
+            run = await s.get(WorkflowRun, rid)
+            assert r._auto_retry_due(run, 0, wr.get_state(run, 0), [Status.FAILED, Status.PAUSED])
+            await r._watch(s, run, 0, wr._Post())
+            assert wr._attempt(run, 0) == 0 and run.status != "failed"  # waits for the paused sibling
+
+    asyncio.run(go())
+
+
+def test_held_by_name_is_cut_to_the_column(fakes, agents):
+    """M5: a long email as the name fits held_by_name (200)."""
+    long_email = "x" * 300 + "@test.local"
+
+    async def go():
+        r = WorkflowRunner(FakeWorker(), 999)
+        rid = await _make_run([dev(agents[0])])
+        await r.start_run(rid)
+        await r.pause_run(rid, SimpleNamespace(id="u-long", email=long_email))
+        run = await _run(rid)
+        assert run.held_by_name == long_email[:200]
+
+    asyncio.run(go())

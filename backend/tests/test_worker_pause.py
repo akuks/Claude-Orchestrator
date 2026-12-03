@@ -93,6 +93,8 @@ def set_task(tid, **fields):
     async def go():
         async with SessionLocal() as s:
             t = await s.get(Task, tid)
+            if t is None:  # (deleted by the test)
+                return
             for k, v in fields.items():
                 setattr(t, k, v)
             await s.commit()
@@ -684,3 +686,45 @@ def test_setup_failure_before_spawn_drops_the_pausing_mark(client, monkeypatch):
     assert wait_for(lambda: get_task(tid).status in ("failed", "completed", "cancelled")), get_task(tid).status
     time.sleep(0.2)
     assert get_task(tid).status == "failed" and tid not in w._pausing
+
+
+def test_a_paused_step_cannot_be_deleted(client):
+    """I2: a paused step is busy (its run still counts on it): Delete is refused, the step and its thread root
+    alike."""
+    owner = _owner(client)
+    root = mk_task(status="completed", created_by=owner.user_id, session_id="s0")
+    tid = mk_task(status="paused", created_by=owner.user_id, root_id=root, parent_task_id=root,
+                  recovery=_paused_record())
+    try:
+        r = owner.delete(f"/tasks/{tid}")
+        assert r.status_code == 409 and "paused" in r.json()["detail"]
+        r = owner.delete(f"/tasks/{root}")
+        assert r.status_code == 409
+        assert get_task(tid) is not None and get_task(root) is not None
+    finally:
+        _end(tid)
+
+
+def test_a_paused_thread_takes_no_follow_up(client):
+    """I2: a follow-up on a paused step (or its thread) would spend outside the held run and continue the
+    paused step's session twice: refused."""
+    owner = _owner(client)
+    tid = mk_task(status="paused", created_by=owner.user_id, session_id="s1", recovery=_paused_record())
+    try:
+        r = owner.post(f"/tasks/{tid}/followup", json={"prompt": "more"})
+        assert r.status_code == 409 and r.json()["detail"] == "This step is paused. Resume its run first."
+    finally:
+        _end(tid)
+
+
+def test_a_paused_thread_takes_no_continue(client):
+    """I2: Continue on a finished step whose thread has a paused step: refused with the paused sentence."""
+    owner = _owner(client)
+    root = mk_task(status="completed", created_by=owner.user_id, session_id="s0")
+    tid = mk_task(status="paused", created_by=owner.user_id, root_id=root, parent_task_id=root,
+                  recovery=_paused_record())
+    try:
+        r = owner.post(f"/tasks/{root}/continue", json={"mode": "fresh"})
+        assert r.status_code == 409 and r.json()["detail"] == "This step is paused. Resume its run first."
+    finally:
+        _end(tid)

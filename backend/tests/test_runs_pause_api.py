@@ -99,3 +99,12 @@ def test_runs_list_shows_the_hold(client, fakes, agents, monkeypatch):
     assert me
     row = next(x for x in client.get("/workflows/runs").json() if x["id"] == rid)
     assert row["held_by_id"] == me
+
+
+def test_live_list_shows_the_hold(client, fakes, agents, monkeypatch):
+    """M4: Home's live list carries who paused the run (the same "Paused by ..." tag as the runs list)."""
+    rid = _running(agents, monkeypatch)
+    held = client.post(f"/workflows/runs/{rid}/pause").json()
+    live = next(x for x in client.get("/workflows/runs/live").json() if x["id"] == rid)
+    assert live["held_by_id"] == held["held_by_id"] and live["held_by_name"] == held["held_by_name"]
+    assert live["held_at"]

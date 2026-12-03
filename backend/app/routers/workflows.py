@@ -485,6 +485,7 @@ async def live_runs(request: Request):
                 LiveItemOut(
                     kind="run", id=run.id, title=run.name, project_ids=list(run.project_ids or []),
                     status=status_out, created_at=run.created_at, stages=stages,
+                    held_by_id=run.held_by_id, held_by_name=run.held_by_name, held_at=run.held_at,
                 )
             )
         # Threads: running/queued root tasks of a coordinator agent (not stage tasks).
