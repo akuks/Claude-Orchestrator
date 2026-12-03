@@ -50,6 +50,9 @@ MILESTONE_STATUSES = (M_PENDING, M_RUNNING, M_DONE, M_FAILED, M_SKIPPED)
 # ---- templates (spec ruling 1: built-ins only in this phase) -------------------
 TEMPLATES = ("planned", "software", "ui")
 DEFAULT_TEMPLATE = "planned"
+# A build from one of the person's saved workflows: set only when Start names a workflow_id, never accepted as a
+# template by itself. The build runs its own copy (ProjectBuild.source_stages).
+CUSTOM_TEMPLATE = "custom"
 
 # ---- limits (spec) -------------------------------------------------------------
 MAX_TITLE = 120

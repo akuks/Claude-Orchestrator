@@ -111,6 +111,16 @@ log = logging.getLogger(__name__)
 _PLACEHOLDER = re.compile(r"\{\{(input|prev|stage(\d+))(?:\.([a-z][a-z0-9_]{0,39}))?\}\}")
 
 
+async def agent_finder(s):
+    """How a run step finds its agent: `ref` is an agent id or an exact agent name (any project). Returns
+    find(ref) -> Agent | None over every agent as it is now. A project build from a saved workflow resolves its
+    copy's agents with this too, so both find the same agent."""
+    agents = (await s.execute(select(Agent))).scalars().all()
+    by_id = {a.id: a for a in agents}
+    by_name = {a.name: a for a in agents}
+    return lambda ref: by_id.get(ref) or by_name.get(ref)
+
+
 def substitute(prompt: str, run_input: str, stage_outputs: dict[int, str],
                named_outputs: dict[int, dict[str, str]] | None = None,
                after: list[int] | None = None, stage_names: dict[int, str] | None = None) -> str:
@@ -805,9 +815,7 @@ async def _start_stage(s, run: WorkflowRun, stage_index: int, worker, pre: dict 
     _put_state(run, stage_index, st)
     from .config import settings
 
-    agents = (await s.execute(select(Agent))).scalars().all()
-    by_id = {a.id: a for a in agents}
-    by_name = {a.name: a for a in agents}
+    find_agent = await agent_finder(s)
     # Prior stages' outputs so a stage can build on what came before (e.g. a lead
     # planning stage feeding the dev stages via {{prev}}).
     named: dict[int, dict[str, str]] = {}
@@ -815,7 +823,7 @@ async def _start_stage(s, run: WorkflowRun, stage_index: int, worker, pre: dict 
     submits = []
     expects: dict[str, list[str]] = {}  # task id -> declared output names
     for item in stage.get("items") or []:
-        agent = by_id.get(item.get("agent")) or by_name.get(item.get("agent"))
+        agent = find_agent(item.get("agent"))
         if agent is None:
             # Unknown agent -> fail the run rather than silently skip. A new dict: an
             # earlier item's build_task flushed `st`, so an in-place change would not persist.

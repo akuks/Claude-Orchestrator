@@ -7,6 +7,7 @@ then calls `apply_effects`. A function refuses with `BuildError` (409 state conf
 milestone). Every write bumps `ProjectBuild.version` (SQLAlchemy's version counter), so a write based on a stale
 read fails at flush (StaleDataError) instead of losing someone else's change."""
 
+import copy
 import logging
 import os
 import uuid
@@ -18,7 +19,7 @@ from sqlalchemy import select
 from .. import tiers
 from ..config import settings
 from ..constants import Status
-from ..gates import runlog
+from ..gates import runlog, spec
 from ..models import Agent, ProjectBuild, Task, Workflow
 from ..task_service import build_task
 from . import (
@@ -26,6 +27,7 @@ from . import (
     CANCELLED,
     COMPLETED,
     CONTINUABLE,
+    CUSTOM_TEMPLATE,
     DEFAULT_STOP_MODE,
     DEFAULT_TEMPLATE,
     FAILED,
@@ -312,6 +314,26 @@ def _left(build) -> float | None:
     return max(0.0, build.budget_usd - (build.spent_usd or 0.0))
 
 
+NO_INPUT = "This workflow never uses the run input ({{input}}), so a milestone's text would never reach it."
+
+
+async def _saved_workflow(s, workflow_id) -> Workflow:
+    """A saved workflow (never a build's hidden row); 404 "Workflow not found" otherwise."""
+    wf = await s.get(Workflow, workflow_id) if isinstance(workflow_id, str) and workflow_id else None
+    if wf is None or wf.build_id is not None:
+        raise BuildError(404, "Workflow not found")
+    return wf
+
+
+async def _source_description(s, build) -> str | None:
+    """The description of the saved workflow a build was started from, while it still exists (for the planning
+    prompt); None for a built-in build."""
+    if build.template != CUSTOM_TEMPLATE or not build.source_workflow_id:
+        return None
+    wf = await s.get(Workflow, build.source_workflow_id)
+    return wf.description if wf is not None and wf.build_id is None else None
+
+
 async def _start_planning(s, build, user) -> Effects:
     """A new read-only planning task (the project's Planner) for the build."""
     agents = await ensure_agents(s, build.project_id, build.template, user)
@@ -324,7 +346,7 @@ async def _start_planning(s, build, user) -> Effects:
         cap = left if cap is None else min(cap, left)
     task = await build_task(
         s,
-        prompt=plan_prompt(build),
+        prompt=plan_prompt(build, await _source_description(s, build)),
         title=f"[Build] Plan: {build.title}"[:200],
         project_id=build.project_id,
         model=await tiers.agent_model(s, planner),
@@ -349,12 +371,20 @@ async def _start_planning(s, build, user) -> Effects:
 
 
 async def start_build(s, user, project, *, title: str, goal: str, template: str = DEFAULT_TEMPLATE,
-                      stop_mode: str = DEFAULT_STOP_MODE, budget_usd: float | None = None
-                      ) -> tuple[ProjectBuild, Effects]:
+                      stop_mode: str = DEFAULT_STOP_MODE, budget_usd: float | None = None,
+                      workflow_id: str | None = None) -> tuple[ProjectBuild, Effects]:
     """A new build on `project` acting as `user`: the project's agents, the hidden workflow (no test step until a
-    test command is approved) and the planning task. Status planning."""
+    test command is approved) and the planning task. Status planning. With `workflow_id` the build runs a copy of
+    that saved workflow (template "custom"; `template` is ignored): 404 when it is not a saved workflow, 400 when
+    no agent step uses {{input}} or its steps do not validate."""
     title, goal = _check_title(title), _check_goal(goal)
-    if template not in TEMPLATES:
+    source = None
+    if workflow_id is not None:
+        source = await _saved_workflow(s, workflow_id)
+        if not spec.uses_input(source.stages):
+            raise BuildError(400, NO_INPUT)
+        template = CUSTOM_TEMPLATE
+    elif template not in TEMPLATES:
         raise _invalid("The workflow must be one of: " + ", ".join(TEMPLATES))
     stop_mode = _check_stop_mode(stop_mode)
     budget_usd = _check_budget(budget_usd)
@@ -365,10 +395,20 @@ async def start_build(s, user, project, *, title: str, goal: str, template: str 
         template=template, test_command="", started_empty=_folder_empty(project.directory), budget_usd=budget_usd,
         spent_usd=0.0, milestones=[], current=-1, log=[],
     )
+    if source is not None:
+        build.source_workflow_id = source.id
+        build.source_name = source.name
+        build.source_stages = copy.deepcopy(list(source.stages or []))
+        build.source_budget_usd = source.budget_usd
     s.add(build)
     await s.flush()
     await ensure_agents(s, project.id, template, user)
-    await make_build_workflow(s, build, include_tests=False)
+    try:
+        await make_build_workflow(s, build, include_tests=False)
+    except ValueError as e:
+        if source is None:
+            raise
+        raise BuildError(400, str(e)) from None
     fx = await _start_planning(s, build, user)
     add_log(build, f"Started by {user_name(user)}; planning")
     await s.flush()

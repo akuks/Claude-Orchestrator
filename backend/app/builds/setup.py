@@ -10,7 +10,7 @@ from ..gates import spec
 from ..models import Agent, Workflow
 from ..workflow_templates import COMMIT_NOTE
 from ..workflow_templates import TEMPLATES as WF_TEMPLATES
-from . import DEFAULT_TEMPLATE
+from . import CUSTOM_TEMPLATE, DEFAULT_TEMPLATE
 
 # Spec ruling 9: the template's commit note ("Do not merge or push") trips the keyword risk check, so every Build step
 # would wait for a person. A build's steps say this instead; publishing is denied by tool (NO_PUBLISH), not prompt.
@@ -27,7 +27,11 @@ def _template(key: str) -> dict:
 
 
 def template_roles(template_key: str) -> list[str]:
-    """The agent names the template's stages use, plus the planning and final-review roles, in a stable order."""
+    """The agent names the template's stages use, plus the planning and final-review roles, in a stable order. A
+    build from a saved workflow only needs the planning and final-review roles: its steps use the workflow's own
+    agents as they are."""
+    if template_key == CUSTOM_TEMPLATE:
+        return list(BUILD_ROLES)
     seen: list[str] = []
     for st in _template(template_key)["stages"]:
         for item in st.get("items") or []:
@@ -107,6 +111,66 @@ def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str,
     return out
 
 
+def _drop(stages: list[dict], drop: set[int]) -> list[dict]:
+    """`stages` without the ones in `drop`. When any step says what it waits for (`after`), every kept step gets
+    an explicit `after` in the new numbering that waits for what it waited for before, through the dropped steps,
+    so the order of the rest never changes. max_parallel stays on stage 0."""
+    if not drop:
+        return stages
+    mp = stages[0].get("max_parallel") if stages else None
+    waits = any("after" in st for st in stages)
+    reach: dict[int, set[int]] = {}
+    for i in range(len(stages)):
+        reach[i] = set()
+        for j in flowgraph.deps(stages, i):
+            reach[i] |= reach[j] if j in drop else {j}
+    new = {}
+    for i in range(len(stages)):
+        if i not in drop:
+            new[i] = len(new)
+    out = []
+    for i, st in enumerate(stages):
+        if i in drop:
+            continue
+        st.pop("max_parallel", None)
+        if waits:
+            st["after"] = sorted(new[j] for j in reach[i])
+        out.append(st)
+    if out and mp is not None:
+        out[0]["max_parallel"] = mp
+    return out
+
+
+async def custom_stages(s, build, include_tests: bool) -> list[dict]:
+    """The build's copy of its saved workflow with a built-in build's changes: agents by id (found as a run finds
+    them; ValueError for one that no longer exists), every gate on the build's project, the gate named exactly
+    Test runs the test command (left out without tests). Prompts are used as written."""
+    from ..workflow_runner import agent_finder
+
+    find = await agent_finder(s)
+    tests = include_tests and bool((build.test_command or "").strip())
+    stages = copy.deepcopy(list(build.source_stages or []))
+    problems = flowgraph.validate(stages, None)  # before any step is left out and the waits renumbered
+    if problems:
+        raise ValueError("; ".join(problems))
+    drop: set[int] = set()
+    for i, st in enumerate(stages):
+        if spec.stage_kind(st) == "gate":
+            if st.get("name") == "Test":
+                if not tests:
+                    drop.add(i)
+                    continue
+                st["run"] = [build.test_command]
+            st["project"] = build.project_id
+        elif spec.stage_kind(st) == "agent":
+            for item in st.get("items") or []:
+                agent = find(item.get("agent"))
+                if agent is None:
+                    raise ValueError(f"Unknown agent in stage '{st.get('name')}': {item.get('agent')}")
+                item["agent"] = agent.id
+    return _drop(stages, drop)
+
+
 async def make_build_workflow(s, build, include_tests: bool = True) -> Workflow:
     """The build's one hidden workflow row (Workflow.build_id = build.id), made or brought up to date with the
     build's template, agents and test command. Runs snapshot the stages when they start, so updating the row
@@ -115,22 +179,26 @@ async def make_build_workflow(s, build, include_tests: bool = True) -> Workflow:
 
     who = await s.get(User, build.created_by) if build.created_by else None
     agents = await ensure_agents(s, build.project_id, build.template, who)
-    stages = build_stages(build.template, agents, build.project_id, build.test_command, include_tests)
+    custom = build.template == CUSTOM_TEMPLATE
+    if custom:
+        stages = await custom_stages(s, build, include_tests)
+    else:
+        stages = build_stages(build.template, agents, build.project_id, build.test_command, include_tests)
     stages = await spec.validate_stages(s, stages)
     problems = flowgraph.validate(stages, None)
     if problems:
         raise ValueError("; ".join(problems))
-    tpl = _template(build.template)
     wf = (await s.execute(
         select(Workflow).where(Workflow.build_id == build.id).order_by(Workflow.created_at)
     )).scalars().first()
     if wf is None:
         wf = Workflow(build_id=build.id, created_by=build.created_by)
         s.add(wf)
-    wf.name = f"{tpl['name']} (build: {build.title})"[:200]
+    source = build.source_name if custom else _template(build.template)["name"]
+    wf.name = f"{source} (build: {build.title})"[:200]
     wf.description = f"Milestone runs of the project build \"{build.title}\""[:500]
     wf.stages = stages
-    wf.budget_usd = None
+    wf.budget_usd = build.source_budget_usd if custom else None
     await s.flush()
     return wf
 
