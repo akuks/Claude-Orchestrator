@@ -489,15 +489,24 @@ async def approve_plan(s, build, user, version, milestones: list | None = None,
 _UNSET = object()
 
 
-async def _rebuild(s, build) -> None:
+async def _rebuild(s, build) -> str | None:
     """Bring the hidden workflow up to date after the plan or a setting changed; 422 when its steps do not validate.
     For a build from a saved workflow a failure here never blocks the person (an agent of the copy may have been
-    deleted): the next milestone rebuilds it and fails with "Milestone N could not start: …"."""
+    deleted): the problem comes back (None when they check out) and the next milestone rebuilds it and fails with
+    "Milestone N could not start: …"."""
     try:
         await make_build_workflow(s, build, include_tests=True)
     except ValueError as e:
         if build.template != CUSTOM_TEMPLATE:
             raise _invalid(str(e)) from None
+        return str(e)
+    return None
+
+
+def _stage_hint(problem: str) -> str:
+    """The build log's line when an edit leaves a saved workflow's steps failing the stage check."""
+    return (f"The workflow's steps no longer check out: {problem.rstrip().rstrip('.')}. "
+            "The next milestone will fail to start until this is fixed.")
 
 # Where an edit of the pending milestones takes effect: not while planning (the plan would overwrite it), not in the
 # final review (Accept would complete milestones that never ran; add them with add_milestones there).
@@ -536,10 +545,13 @@ async def edit_build(s, build, user, version, *, title=_UNSET, stop_mode=_UNSET,
             raise _invalid("milestones must be a list")
         _set_milestones(build, _replace_pending(build, milestones))
         said.append("the milestones")
+    problem = None
     if test_command is not _UNSET or title is not _UNSET:
-        await _rebuild(s, build)
+        problem = await _rebuild(s, build)
     if said:
         add_log(build, f"{user_name(user)} changed " + ", ".join(said))
+    if problem:  # the edit still goes through; the person hears now, not at the next milestone
+        add_log(build, _stage_hint(problem))
     await s.flush()
     return Effects()
 

@@ -209,10 +209,14 @@ async def stage_projects(s, stages: list) -> list[str]:
     refs.discard(None)
     ids = {st.get("project") for st in stages if spec.stage_kind(st) != "agent" and st.get("project")}
     if refs:
-        rows = await s.execute(
-            select(Agent.id, Agent.name, Agent.project_id).where(Agent.project_id.is_not(None))
-        )
-        ids |= {r.project_id for r in rows if r.id in refs or r.name in refs}
+        # By id first: a pinned copy (a build's) names every agent by id, so only those agents are read.
+        rows = (await s.execute(select(Agent.id, Agent.project_id).where(Agent.id.in_(refs)))).all()
+        ids |= {r.project_id for r in rows if r.project_id}
+        if refs - {r.id for r in rows}:  # some are names (or gone): every agent with a project, as before
+            rows = await s.execute(
+                select(Agent.id, Agent.name, Agent.project_id).where(Agent.project_id.is_not(None))
+            )
+            ids |= {r.project_id for r in rows if r.id in refs or r.name in refs}
     return sorted(ids)
 
 
