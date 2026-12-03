@@ -18,6 +18,9 @@ BUILD_COMMIT_NOTE = "Commit on the current branch. A person publishes the work l
 # Added to --disallowedTools of every task a build starts (planning, milestone run steps, final review).
 NO_PUBLISH = ("Bash(git push:*)", "Bash(git merge:*)", "Bash(gh pr merge:*)")
 
+# What a prompt's reference to the left-out Test step reads instead (a gate's output is its summary, {{stageN}}).
+NO_TEST_STEP = "(no test step in this run)"
+
 # Roles every build uses besides its template's: the planning task and the final review.
 BUILD_ROLES = ("Planner", "Reviewer")
 
@@ -89,6 +92,38 @@ async def ensure_agents(s, project_id: str, template_key: str, user) -> dict[str
     return out
 
 
+def renumber_refs(prompt: str, removed: set[int]) -> str:
+    """`prompt` with its {{stageN}} / {{stageN.name}} references (N is 1-based, the runner's placeholder syntax) kept
+    on the same step after the steps at the 0-based indexes in `removed` are left out: a later step's N goes down by
+    how many removed steps come before it; a reference to a removed step becomes NO_TEST_STEP. {{input}} and
+    {{prev}} are left alone."""
+    if not removed or not isinstance(prompt, str):
+        return prompt
+    from ..workflow_runner import _PLACEHOLDER
+
+    def sub(m):
+        num, name = m.group(2), m.group(3)
+        if num is None:  # {{input}} or {{prev}}
+            return m.group(0)
+        i = int(num) - 1
+        if i in removed:
+            return NO_TEST_STEP
+        n = i - sum(1 for r in removed if r < i) + 1
+        return "{{stage" + str(n) + (f".{name}" if name else "") + "}}"
+
+    return _PLACEHOLDER.sub(sub, prompt)
+
+
+def _renumber(stages: list[dict], removed: set[int]) -> None:
+    """Every agent item's prompt in the kept `stages`, references renumbered (renumber_refs)."""
+    if not removed:
+        return
+    for st in stages:
+        for item in st.get("items") or []:
+            if isinstance(item.get("prompt"), str):
+                item["prompt"] = renumber_refs(item["prompt"], removed)
+
+
 def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str, test_command: str,
                  include_tests: bool) -> list[dict]:
     """The template's stages with agents by id and every gate on the project. The Test step runs `test_command`;
@@ -96,10 +131,12 @@ def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str,
     template's Screens) stay (spec ruling 2)."""
     tests = include_tests and bool((test_command or "").strip())
     out = []
-    for st in copy.deepcopy(_template(template_key)["stages"]):
+    removed: set[int] = set()
+    for i, st in enumerate(copy.deepcopy(_template(template_key)["stages"])):
         if spec.stage_kind(st) == "gate":
             if st.get("name") == "Test":
                 if not tests:
+                    removed.add(i)
                     continue
                 st["run"] = [test_command]
             st["project"] = project_id
@@ -108,6 +145,7 @@ def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str,
             if isinstance(item.get("prompt"), str):
                 item["prompt"] = item["prompt"].replace(COMMIT_NOTE, BUILD_COMMIT_NOTE)
         out.append(st)
+    _renumber(out, removed)
     return out
 
 
@@ -144,7 +182,8 @@ def _drop(stages: list[dict], drop: set[int]) -> list[dict]:
 async def custom_stages(s, build, include_tests: bool) -> list[dict]:
     """The build's copy of its saved workflow with a built-in build's changes: agents by id (found as a run finds
     them; ValueError for one that no longer exists), every gate on the build's project, the gate named exactly
-    Test runs the test command (left out without tests). Prompts are used as written."""
+    Test runs the test command (left out without tests). Prompts are used as written, except that their {{stageN}}
+    references are renumbered to stay on the same step when the Test step is left out."""
     from ..workflow_runner import agent_finder
 
     find = await agent_finder(s)
@@ -168,7 +207,9 @@ async def custom_stages(s, build, include_tests: bool) -> list[dict]:
                 if agent is None:
                     raise ValueError(f"Unknown agent in stage '{st.get('name')}': {item.get('agent')}")
                 item["agent"] = agent.id
-    return _drop(stages, drop)
+    out = _drop(stages, drop)
+    _renumber(out, drop)
+    return out
 
 
 async def make_build_workflow(s, build, include_tests: bool = True) -> Workflow:

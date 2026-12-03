@@ -286,3 +286,88 @@ def test_uses_input_looks_at_agent_prompts_only():
     assert not uses_input([{"name": "{{input}}", "kind": "gate", "run": ["echo {{input}}"]},
                            {"name": "A", "kind": "approval", "message": "{{input}}"}])
     assert not uses_input([]) and not uses_input(None)
+
+
+# ---- stage references when the Test step is left out (fix round 1) -------------------------------------------------
+
+
+GONE = "(no test step in this run)"
+
+
+def _builtin_expected(key: str, include: bool) -> list[str]:
+    """The prompts a built-in build had before references were renumbered: the template's, commit note replaced,
+    the Test step left out without tests."""
+    from app.builds.setup import BUILD_COMMIT_NOTE
+    from app.workflow_templates import TEMPLATES as WF
+
+    out = []
+    for st in WF[key]["stages"]:
+        if st.get("kind") == "gate" and st["name"] == "Test" and not include:
+            continue
+        out += [i["prompt"].replace(COMMIT_NOTE, BUILD_COMMIT_NOTE) for i in st.get("items") or []]
+    return out
+
+
+def _prompts(stages) -> list[str]:
+    return [i["prompt"] for st in stages for i in st.get("items") or []]
+
+
+@pytest.mark.parametrize("key", ["planned", "software", "ui"])
+@pytest.mark.parametrize("include", [True, False])
+def test_builtin_prompts_render_exactly_as_before(key, include):
+    from types import SimpleNamespace
+
+    from app.builds.setup import build_stages, template_roles
+
+    agents = {r: SimpleNamespace(id=f"id-{r}") for r in template_roles(key)}
+    got = build_stages(key, agents, "p1", "pytest -q", include)
+    assert _prompts(got) == _builtin_expected(key, include)
+
+
+def test_builtin_references_after_the_test_step_are_renumbered(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.builds.setup import build_stages
+    from app.workflow_templates import TEMPLATES as WF
+
+    fake = {"name": "Fake", "description": "d", "stages": [
+        {"name": "Build", "items": [{"agent": "Builder", "prompt": "{{input}}"}]},
+        {"name": "Test", "kind": "gate", "run": ["npm test"], "timeout_min": 60, "before": []},
+        {"name": "Review", "items": [{"agent": "Reviewer", "prompt": "{{stage1}} {{stage2}} {{stage3}}"}]},
+        {"name": "Again", "items": [{"agent": "Reviewer", "prompt": "{{stage3}} {{stage3.notes}} {{stage4}}"}]},
+    ]}
+    monkeypatch.setitem(WF, "software", fake)
+    agents = {r: SimpleNamespace(id=f"id-{r}") for r in ("Builder", "Reviewer")}
+    assert _prompts(build_stages("software", agents, "p1", "", False)) == [
+        "{{input}}", f"{{{{stage1}}}} {GONE} {{{{stage2}}}}", "{{stage2}} {{stage2.notes}} {{stage3}}"]
+    assert _prompts(build_stages("software", agents, "p1", "npm test", True)) == [
+        "{{input}}", "{{stage1}} {{stage2}} {{stage3}}", "{{stage3}} {{stage3.notes}} {{stage4}}"]
+
+
+def test_custom_references_follow_the_left_out_test_step(client):
+    async def go():
+        r = _runner()
+        pid, ann, _ = await _world()
+        w = await _saved()
+        cid = w["checker"].id
+        check = "{{stage1}} {{stage2}} {{stage2.why}} {{stage3}} {{stage4.x}} {{prev}} {{input}} {{input.x}}"
+        flow = await _saved(stages=[
+            {"name": "Write", "items": [{"agent": cid, "prompt": "{{input}}"}]},
+            {"name": "Test", "kind": "gate", "run": ["make test"], "project": w["other"]},
+            {"name": "Lint", "kind": "gate", "run": ["ruff check"], "project": w["other"]},
+            {"name": "Check", "items": [{"agent": cid, "prompt": check}]},
+            {"name": "Last", "items": [{"agent": cid, "prompt": "{{stage4}}"}]},
+        ])
+        bid = await _start(r, pid, ann, flow["wf"])
+        hidden = await _hidden(bid)
+        assert _prompts(hidden.stages) == [
+            "{{input}}",
+            f"{{{{stage1}}}} {GONE} {GONE} {{{{stage2}}}} {{{{stage3.x}}}} {{{{prev}}}} {{{{input}}}} {{{{input.x}}}}",
+            "{{stage3}}"]
+        # once there is a test command the Test step is back and nothing is renumbered
+        await _finish_task((await _b(bid)).plan_task_id, text=PLAN2, cost=0.3)
+        await driver.tick_builds(r)
+        await _act(bid, ann, svc.approve_plan, (await _b(bid)).version)
+        assert _prompts((await _hidden(bid)).stages) == ["{{input}}", check, "{{stage4}}"]
+
+    asyncio.run(go())
