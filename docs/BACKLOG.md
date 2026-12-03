@@ -15,7 +15,7 @@ From project builds (PR #41):
 
 ## 3. Needs a decision from the owner
 
-- [ ] **P3 council** (several agents debate a decision). The question is cost; forge never built it.
+- [ ] **P3 council** (several agents review blind, a chair decides). Parked by the owner on 2026-12-03. If it comes back, start with an opt-in council for a build's plan check and final review (about 3–4 times one review's cost), and not for approvals.
 - [ ] **P7 secrets by name** (agents ask for a secret by name and never see its value). Needs a short test with the real Claude CLI first.
 
 ## 4. Needs a run with the real Claude (the owner runs these)
