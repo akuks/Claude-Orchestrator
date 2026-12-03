@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { heldText, runTag, appendPlaceholder, budgetPayload, earlierOutputs, plainServerText, checkCommand, exportFileName, formStage, runStatusText, runStepText, stageLabel, stagePayload } from './gates'
+import { heldWord, heldText, runTag, appendPlaceholder, budgetPayload, earlierOutputs, plainServerText, checkCommand, exportFileName, formStage, runStatusText, runStepText, stageLabel, stagePayload } from './gates'
 
 describe('checkCommand', () => {
   it('accepts a plain command', () => expect(checkCommand('pytest -q')).toBeNull())
@@ -175,5 +175,16 @@ describe('runTag and heldText', () => {
   it('heldText is null when not held', () => {
     expect(heldText({ status: 'running' })).toBeNull()
     expect(heldText({ ...held })).toMatch(/^Paused by Ann at \d\d:\d\d — nothing is running or spending\.$/)
+  })
+})
+
+describe('heldWord', () => {
+  it('only in-flight words become Paused on a held run', () => {
+    for (const w of ['Running', 'Waiting for approval', 'Interrupted — will continue']) {
+      expect(heldWord(w, true)).toBe('Paused')
+      expect(heldWord(w, false)).toBe(w)
+    }
+    for (const w of ['Failed', 'Stopped', 'Waiting its turn']) expect(heldWord(w, true)).toBe(w)
+    expect(heldWord(undefined, true)).toBeNull()
   })
 })

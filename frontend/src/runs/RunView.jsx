@@ -23,7 +23,7 @@ import {
 import ApprovalCard from '../gates/ApprovalCard'
 import GateCard from '../gates/GateCard'
 import RunLog from '../gates/RunLog'
-import { heldText, runTag, stageKind } from '../gates/gates'
+import { heldText, heldWord, runTag, stageKind } from '../gates/gates'
 import { revealHidden } from '../guard/guard'
 import FlowCanvas from '../flow/FlowCanvas'
 import { plainDuration, runBoxStatuses, usageLine } from '../flow/flow'
@@ -251,7 +251,7 @@ export default function RunView({ id, user, projects = [], navigate, onOpenCrede
   const stepUsage = data?.step_usage
   const usageOf = useCallback((i) => usageLine(Array.isArray(stepUsage) ? stepUsage[i] : null), [stepUsage])
   const held = !!run?.held_at
-  const wordOf = useCallback((i, item) => (item === 'fix' || (typeof item === 'number' && (run?.stages?.[i]?.items?.length || 0) > 1) ? null : (held && sstate?.[String(i)]?.status_word ? 'Paused' : sstate?.[String(i)]?.status_word) || null), [sstate, run?.stages, held])
+  const wordOf = useCallback((i, item) => (item === 'fix' || (typeof item === 'number' && (run?.stages?.[i]?.items?.length || 0) > 1) ? null : heldWord(sstate?.[String(i)]?.status_word, held)), [sstate, run?.stages, held])
   const aheadOf = useCallback((i) => !!sstate?.[String(i)]?.ahead && sstate[String(i)].status !== 'approved', [sstate])
   const selStage = stageIdx != null && stageIdx < stages.length ? stageIdx : head >= 0 ? head : null
   const curAttempt = selStage == null ? 0 : stageAttempt(sstate, selStage)
@@ -400,7 +400,7 @@ export default function RunView({ id, user, projects = [], navigate, onOpenCrede
       projects.length === 0 ||
       projects.some((p) => p.id === stageDef.project && p.my_role === 'maintainer'))
   const planWaiting = selStage != null && !!stepWaitText(sstate?.[String(selStage)])
-  const selWord = selStage == null ? null : sstate?.[String(selStage)]?.status_word || null
+  const selWord = selStage == null ? null : heldWord(sstate?.[String(selStage)]?.status_word, held)
   const selRaw = selStage != null && Array.isArray(data?.step_usage) ? data.step_usage[selStage] : null
   const selUsage = usageLine(selRaw)
   const selStats =

@@ -80,6 +80,13 @@ export function runTag(run, user) {
   return { text: runStatusText(run?.status), color: RUN_STATUS_COLOR[run?.status] }
 }
 
+// A step's status word on a held run: only the in-flight words become "Paused"; finished or other words stay.
+const IN_FLIGHT_WORDS = new Set(['Running', 'Waiting for approval', 'Interrupted — will continue'])
+export function heldWord(word, held) {
+  if (!word) return null
+  return held && IN_FLIGHT_WORDS.has(word) ? 'Paused' : word
+}
+
 // The banner for a held run, else null.
 export function heldText(run) {
   if (!run?.held_at) return null

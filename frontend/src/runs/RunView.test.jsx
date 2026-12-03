@@ -456,6 +456,21 @@ describe('RunView: pause and resume', () => {
     expect(api.resumeWorkflowRun).toHaveBeenCalledWith('r1')
   })
 
+  it('the selected step tag reads Paused on a held run, but a failed step still reads Failed', async () => {
+    const mk = (word) => async () => ({
+      run: run({ status: 'running', ...held }),
+      tasks: [t('c', 1, 'running')],
+      stage_state: { 1: { status: 'waiting_approval', status_word: word } },
+    })
+    api.getWorkflowRun.mockImplementation(mk('Waiting for approval'))
+    let c = await mount()
+    expect(c.querySelector('[data-testid="run-stage-state"]').textContent).toBe('Paused')
+    await view.unmount()
+    api.getWorkflowRun.mockImplementation(mk('Failed'))
+    c = await mount()
+    expect(c.querySelector('[data-testid="run-stage-state"]').textContent).toBe('Failed')
+  })
+
   it('log details sit under Details', async () => {
     api.getWorkflowRun.mockImplementation(async () => ({
       run: run({ log: [{ at: '2026-12-03T10:00:00Z', text: 'Plan: started a new conversation', details: 'session expired' }] }),
