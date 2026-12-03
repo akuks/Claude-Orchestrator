@@ -646,6 +646,44 @@ def _lock_hold(run, i: int, st: dict) -> None:
         run.status = RUN_RUNNING
 
 
+def _fixer_waits(st: dict) -> bool:
+    """A gate whose paused fix task waits for the folder's lock after Resume (`fixer_wait`; not a fix
+    round not started yet, nor a gate run after a fix, which keep their own lock waits)."""
+    return bool(st.get("fixer_wait")) and bool(st.get("fix_task"))
+
+
+def _fixer_back(st: dict) -> dict:
+    """Out of the fixer's lock wait: fixing again, with the stage's failure reason back."""
+    back = {k: v for k, v in st.items() if k not in ("lock_wait", "fail_reason", "fixer_wait")}
+    back.update(status="fixing", reason=st.get("fail_reason"))
+    return back
+
+
+async def _fixers_locked(s, run, tids: list) -> list:
+    """The paused tasks that may be queued again now. A gate's fix task works in the folder, so it
+    takes the project's check lock first (a pause let it go): busy -> its stage is held for the
+    lock (fix task kept, parked) and it is left out until the lock is free."""
+    out = []
+    for tid in tids:
+        i = next((j for j in range(len(run.stages or [])) if _kind(run, j) == "gate"
+                  and get_state(run, j).get("fix_task") == tid), None)
+        st = get_state(run, i) if i is not None else {}
+        waiting = st.get("status") == "held" and bool(st.get("lock_wait")) and _fixer_waits(st)
+        if i is None or not (st.get("status") == "fixing" or waiting):
+            out.append(tid)
+            continue
+        stage = run.stages[i]
+        project = await s.get(Project, stage.get("project")) if stage.get("project") else None
+        if (project is None or not (project.directory or "").strip()
+                or await _take_project_lock(s, project.directory, run.id, i)):
+            if waiting:
+                _put_state(run, i, _fixer_back(st))
+            out.append(tid)
+        elif not waiting:
+            _lock_hold(run, i, {**st, "fail_reason": st.get("reason"), "fixer_wait": True})
+    return out
+
+
 class _NeedPreflight(Exception):
     """Raised inside a locked section when a stage start needs a pre-flight answer. The
     caller drops the session and the lock, runs the (slow) check, and tries again."""
@@ -1106,12 +1144,13 @@ class WorkflowRunner:
 
         tids = await self._locked(run_id, fn)
         await self._kill_gates(run_id, record=False)
-        release_project_locks(run_id)  # after the gates' processes are gone
         for tid in tids:
             try:
                 await self.worker.pause(tid)
             except Exception:  # noqa: BLE001 - one task never stops the others' pause
                 log.exception("workflow runner: pausing task %s of run %s failed", tid, run_id)
+        # after the gates' processes are gone and the tasks (a fixer working in the folder) are stopping
+        release_project_locks(run_id)
 
     async def resume_run(self, run_id: str, user) -> None:
         """Clear a person's hold (whoever set it) and carry on: each paused task is queued again
@@ -1132,9 +1171,13 @@ class WorkflowRunner:
                 who = _user_name(user)
                 by = run.held_by_name
                 _clear_hold(run)
-                tids = list((await s.execute(select(Task.id).where(
+                paused = list((await s.execute(select(Task.id).where(
                     Task.workflow_run_id == run.id, Task.status == Status.PAUSED))).scalars().all())
+                tids = await _fixers_locked(s, run, paused)
+                waiting = [tid for tid in paused if tid not in tids]
                 details = f"Tasks queued again: {', '.join(tids) or 'none'}"
+                if waiting:
+                    details += f"; waiting for the project's checks: {', '.join(waiting)}"
                 if by and by != who:
                     details = f"Paused by {by}. {details}"
                 runlog.append(run, f"Resumed by {who}", details=details)
@@ -1629,8 +1672,8 @@ class WorkflowRunner:
             post = _Post()
             # A step a pause stopped that is still parked once the hold is gone (it was winding
             # down at Resume, or parked on pickup as Resume landed): queued again after the lock.
-            post.resumes = list((await s.execute(select(Task.id).where(
-                Task.workflow_run_id == run.id, Task.status == Status.PAUSED))).scalars().all())
+            post.resumes = await _fixers_locked(s, run, list((await s.execute(select(Task.id).where(
+                Task.workflow_run_id == run.id, Task.status == Status.PAUSED))).scalars().all()))
 
             if run.status == RUN_PENDING:
                 # Claim the run atomically: start_run (request path) and the
@@ -1707,6 +1750,15 @@ class WorkflowRunner:
             if ok:
                 post.fixes.append(_Fix(i, st.get("handout"), int(st.get("fix_pending") or 0)))
             return
+        if kind == "gate" and status == "held" and st.get("lock_wait") and _fixer_waits(st):
+            # A paused fixer waiting for its folder (_fixers_locked): queued again once it has the lock.
+            t = await s.get(Task, st["fix_task"])
+            if t is not None and t.status == Status.PAUSED:
+                return
+            # its task ended meanwhile: back to fixing, followed as usual
+            st = _fixer_back(st)
+            _put_state(run, i, st)
+            status = "fixing"
         if kind == "gate" and status == "held" and st.get("lock_wait"):
             # Held for the project's check lock: hand the same hand-out out again once
             # the lock is free (the gate takes it before its next command).

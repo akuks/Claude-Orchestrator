@@ -18,7 +18,7 @@ from app.database import SessionLocal
 from app.gates import codestate, executor, preflight
 from app.gates.test_results import TestResult
 from app.main import app
-from app.models import Project, Task, WorkflowGateRun, WorkflowRun
+from app.models import Agent, Project, Task, WorkflowGateRun, WorkflowRun
 from app.workflow_runner import LOCK_WORDS, WorkflowRunner, is_held
 
 ANN = SimpleNamespace(id="u-ann", name="Ann", email="ann@test.local")
@@ -563,5 +563,76 @@ def test_runner_wires_the_worker_run_note(fakes, agents):
         run = await _run(rid)
         assert line(run, "started a new conversation")["details"] == "no session to continue"
         await r.note("nope", "x")  # an unknown run: nothing, no error
+
+    asyncio.run(go())
+
+
+async def settle_all(runner, timeout=10.0):
+    """The live gates and the advance a gate task runs after it ends (it creates the fix task)."""
+    await settle(runner, timeout)
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    me = asyncio.current_task()
+    while True:
+        others = [t for t in asyncio.all_tasks() if t is not me and not t.done()]
+        if not others:
+            return
+        assert loop.time() < end, "tasks did not settle"
+        await asyncio.wait(others, timeout=end - loop.time())
+
+
+def owners(rid):
+    return sorted(o for o in wr._PROJECT_LOCKS.values() if o[0] == rid)
+
+
+def test_resumed_fix_task_waits_for_the_folder_another_run_took(fakes):
+    fakes.script["chk"] = [oc("failed", 1), oc()]
+
+    async def go():
+        ev = asyncio.Event()  # B's command ends when this is set
+        fakes.script["other"] = [ev]
+        pid = await _project()
+        async with SessionLocal() as s:
+            fixer = Agent(name=f"rp-fix-{uuid.uuid4().hex[:8]}", system_prompt="x", default_prompt="x",
+                          project_id=pid)
+            s.add(fixer)
+            await s.commit()
+            fixer_name = fixer.name
+        w = FakeWorker()
+        r = WorkflowRunner(w, 999)
+        a = await _make_run([gate(pid, run=("chk",)) | {"fix": {"agent": fixer_name, "rounds": 2}}], [pid])
+        b = await _make_run([gate(pid, run=("other",))], [pid])
+        await r.start_run(a)
+        await settle_all(r)
+        st = (await _run(a)).stage_state["0"]
+        [t] = await _tasks(a, 0)
+        assert st["status"] == "fixing" and st["fix_task"] == t.id and owners(a) == [(a, 0)]
+        fail_reason = st.get("reason")
+        await _set_tasks(a, 0, Status.RUNNING)
+        await r.pause_run(a, ANN)
+        assert w.paused == [t.id] and owners(a) == []
+        await r.start_run(b)
+        await wait_for(lambda: (b, 0) in r._procs)  # B took the folder while A was paused
+        await r.resume_run(a, ANN)
+        run = await _run(a)
+        st = run.stage_state["0"]
+        assert w.resumed == [] and (await _tasks(a, 0))[0].status == Status.PAUSED  # the fixer stays parked
+        assert st["status"] == "held" and st["reason"] == LOCK_WORDS and st["lock_wait"] and st["fix_task"] == t.id
+        assert run.status == "running" and not is_held(run) and owners(a) == []
+        await r._advance(a)  # still busy: still parked, no new fix task, no gate run
+        assert w.resumed == [] and len(await _tasks(a, 0)) == 1 and fakes.calls == ["chk", "other"]
+        ev.set()
+        await settle_all(r)
+        assert (await _run(b)).status == "completed"
+        await r._advance(a)  # the folder is free: the same fixer carries on, holding the lock
+        st = (await _run(a)).stage_state["0"]
+        assert w.resumed == [t.id] and (await _tasks(a, 0))[0].status == Status.QUEUED
+        assert st["status"] == "fixing" and st.get("reason") == fail_reason and "lock_wait" not in st
+        assert owners(a) == [(a, 0)] and len(await _tasks(a, 0)) == 1
+        await _finish_tasks(a, 0)
+        await r._advance(a)
+        await settle_all(r)
+        run = await _run(a)
+        assert run.status == "completed" and fakes.calls == ["chk", "other", "chk"]
 
     asyncio.run(go())
