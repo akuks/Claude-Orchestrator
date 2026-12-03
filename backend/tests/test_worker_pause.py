@@ -679,6 +679,53 @@ def test_resume_lowers_the_budget_and_counts_the_paused_cost_at_finish(client, t
     assert not t.recovery.get("spent_before")  # counted once
 
 
+def usage_row(tid):
+    from app.models import TaskUsage
+
+    async def go():
+        async with SessionLocal() as s:
+            return await s.get(TaskUsage, tid)
+
+    return run(go())
+
+
+def test_resumed_steps_usage_row_counts_its_paused_cost(client, tmp_path):
+    """Backlog C: at the finish the usage row's cost is the step's total (the run's 0.01 + the paused 0.4)."""
+    owner = _owner(client)
+    key = env_probe_key()
+    tid = mk_task(status="paused", prompt=f"work [prompt-probe:{key}] [env-probe:{key}]", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path), max_budget_usd=1.0,
+                  recovery={**_paused_record(key), "spent_before": 0.4})
+    assert portal().call(worker().resume_paused, tid) is True
+    assert wait_task(owner, tid, timeout=60)["status"] == "completed"
+    t, row = get_task(tid), usage_row(tid)
+    assert row is not None and abs(row.est_cost_usd - 0.41) < 1e-9
+    assert abs(row.est_cost_usd - t.total_cost_usd) < 1e-9
+
+
+def test_usage_row_of_a_step_ending_before_its_run_holds_the_paused_cost_once(client, tmp_path):
+    """Backlog C: a resumed step that ends before claude starts (nothing left of its cap): its usage row still
+    holds the stopped segment's estimate, which the paused cost already counts; it becomes the step total."""
+    from app.models import TaskUsage
+
+    owner = _owner(client)
+    key = env_probe_key()
+    tid = mk_task(status="paused", prompt=f"work [prompt-probe:{key}] [env-probe:{key}]", created_by=owner.user_id,
+                  workspace_dir=str(tmp_path), max_budget_usd=1.0,
+                  recovery={**_paused_record(key), "spent_before": 1.0})
+
+    async def seg():
+        async with SessionLocal() as s:
+            s.add(TaskUsage(task_id=tid, root_id=tid, est_cost_usd=0.6, bands=[]))
+            await s.commit()
+
+    run(seg())
+    assert portal().call(worker().resume_paused, tid) is True
+    assert wait_task(owner, tid, timeout=60)["status"] == "failed"
+    t, row = get_task(tid), usage_row(tid)
+    assert abs(t.total_cost_usd - 1.0) < 1e-9 and abs(row.est_cost_usd - 1.0) < 1e-9
+
+
 def test_resume_budget_never_goes_below_the_floor(client, tmp_path):
     owner = _owner(client)
     key = env_probe_key()

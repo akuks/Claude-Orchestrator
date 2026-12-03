@@ -1225,14 +1225,15 @@ class WorkerManager:
         return v if math.isfinite(v) and v > 0 else 0.0
 
     @classmethod
-    def _fold_spent(cls, t: Task, extra: float | None = None) -> None:
+    def _fold_spent(cls, t: Task, extra: float | None = None) -> float:
         """At a step's end: its paused segments' cost (plus ``extra``, a segment not recorded yet) goes into
-        total_cost_usd, once (the record's ``spent_before`` becomes 0)."""
+        total_cost_usd, once (the record's ``spent_before`` becomes 0). Returns what was added."""
         spent = cls._spent_before(t.recovery) + (extra if extra and math.isfinite(extra) and extra > 0 else 0.0)
         if isinstance(t.recovery, dict) and "spent_before" in t.recovery:
             t.recovery = {**t.recovery, "spent_before": 0.0}
         if spent > 0:
             t.total_cost_usd = (t.total_cost_usd or 0.0) + spent
+        return spent
 
     @staticmethod
     async def _usage_est(task_id: str) -> float:
@@ -2577,7 +2578,16 @@ class WorkerManager:
                 task.num_turns = num_turns
             if total_cost_usd is not None:
                 task.total_cost_usd = total_cost_usd
-            self._fold_spent(task)  # what its paused segments cost
+            paused_cost = self._fold_spent(task)  # what its paused segments cost
+            if paused_cost:
+                # its usage row too, in the same commit (once): this run's figure (stored above; none when it
+                # ended before claude started) + the paused segments, as the step's total
+                row = await s.get(TaskUsage, task_id)
+                if row is not None:
+                    this_run = (total_cost_usd if total_cost_usd is not None
+                                else tracker.est_cost_usd if tracker is not None else 0.0)
+                    row.est_cost_usd = (this_run or 0.0) + paused_cost
+                    row.updated_at = _now()
             if duration_ms is not None:
                 task.duration_ms = duration_ms
             if input_tokens is not None:
