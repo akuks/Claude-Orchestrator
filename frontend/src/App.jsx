@@ -476,6 +476,7 @@ function AppInner({ user, onLogout }) {
             <AutomationView
               projects={projects}
               isAdmin={isAdmin}
+              user={user}
               runWorkflowId={runWorkflowId}
               onRunHandled={clearRunRequest}
             />

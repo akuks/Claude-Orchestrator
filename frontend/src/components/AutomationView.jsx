@@ -575,7 +575,7 @@ function TemplatesTab({ projects, isAdmin }) {
 // The open tab survives leaving the page (e.g. Workflows → a run page → Back).
 let lastTab = 'agents'
 
-export default function AutomationView({ projects = [], isAdmin = false, runWorkflowId = null, onRunHandled }) {
+export default function AutomationView({ projects = [], isAdmin = false, user = null, runWorkflowId = null, onRunHandled }) {
   const [allAgents, setAllAgents] = useState([])
   const [tab, setTabState] = useState(runWorkflowId ? 'workflows' : lastTab)
   const setTab = (t) => {
@@ -613,6 +613,7 @@ export default function AutomationView({ projects = [], isAdmin = false, runWork
             <WorkflowsView
               agents={allAgents}
               isAdmin={isAdmin}
+              user={user}
               runWorkflowId={runWorkflowId}
               onRunHandled={onRunHandled}
             />

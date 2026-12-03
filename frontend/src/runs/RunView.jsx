@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, InputNumber, Popconfirm, Skeleton, Tag, message } from 'antd'
-import { ReloadOutlined, StopOutlined } from '@ant-design/icons'
+import { PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 import { api } from '../api'
@@ -23,7 +23,7 @@ import {
 import ApprovalCard from '../gates/ApprovalCard'
 import GateCard from '../gates/GateCard'
 import RunLog from '../gates/RunLog'
-import { RUN_STATUS_COLOR, runStatusText, stageKind } from '../gates/gates'
+import { heldText, runTag, stageKind } from '../gates/gates'
 import { revealHidden } from '../guard/guard'
 import FlowCanvas from '../flow/FlowCanvas'
 import { plainDuration, runBoxStatuses, usageLine } from '../flow/flow'
@@ -250,7 +250,8 @@ export default function RunView({ id, user, projects = [], navigate, onOpenCrede
   )
   const stepUsage = data?.step_usage
   const usageOf = useCallback((i) => usageLine(Array.isArray(stepUsage) ? stepUsage[i] : null), [stepUsage])
-  const wordOf = useCallback((i, item) => (item === 'fix' || (typeof item === 'number' && (run?.stages?.[i]?.items?.length || 0) > 1) ? null : sstate?.[String(i)]?.status_word || null), [sstate, run?.stages])
+  const held = !!run?.held_at
+  const wordOf = useCallback((i, item) => (item === 'fix' || (typeof item === 'number' && (run?.stages?.[i]?.items?.length || 0) > 1) ? null : (held && sstate?.[String(i)]?.status_word ? 'Paused' : sstate?.[String(i)]?.status_word) || null), [sstate, run?.stages, held])
   const aheadOf = useCallback((i) => !!sstate?.[String(i)]?.ahead && sstate[String(i)].status !== 'approved', [sstate])
   const selStage = stageIdx != null && stageIdx < stages.length ? stageIdx : head >= 0 ? head : null
   const curAttempt = selStage == null ? 0 : stageAttempt(sstate, selStage)
@@ -368,6 +369,8 @@ export default function RunView({ id, user, projects = [], navigate, onOpenCrede
   const cost = tasks.reduce((a, t) => a + (t.total_cost_usd || 0), 0)
   const tokens = tasks.reduce((a, t) => a + (t.input_tokens || 0) + (t.output_tokens || 0), 0)
   const manage = canManageRun(run, user, projects)
+  const tag = runTag(run, user)
+  const banner = heldText(run)
   const totalsText = totalsLine(data?.totals)
   const hasAgentSteps = (run.stages || []).some((st) => stageKind(st) === 'agent')
   const budget = data?.budget
@@ -441,8 +444,8 @@ export default function RunView({ id, user, projects = [], navigate, onOpenCrede
           <div className="co-run-eyebrow">Workflow run</div>
           <h1 data-testid="run-title">
             {run.name}
-            <Tag color={RUN_STATUS_COLOR[run.status]} className="co-run-status" data-testid="run-status">
-              {runStatusText(run.status)}
+            <Tag color={tag.color} className="co-run-status" data-testid="run-status">
+              {tag.text}
             </Tag>
           </h1>
           <div className="co-run-sub" data-testid="run-subtitle">
@@ -489,6 +492,28 @@ export default function RunView({ id, user, projects = [], navigate, onOpenCrede
                   Retry the failed step
                 </Button>
               )}
+              {active && !held && (
+                <Popconfirm
+                  title="Pause this run? Every step at work stops now and carries on when you resume."
+                  okText="Pause"
+                  onConfirm={() => act(api.pauseWorkflowRun, 'Run paused')}
+                >
+                  <Button icon={<PauseCircleOutlined />} loading={busy} data-testid="run-pause">
+                    Pause
+                  </Button>
+                </Popconfirm>
+              )}
+              {held && (
+                <Button
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  loading={busy}
+                  onClick={() => act(api.resumeWorkflowRun, 'Run resumed')}
+                  data-testid="run-resume"
+                >
+                  Resume
+                </Button>
+              )}
               {active && (
                 <Popconfirm
                   title="Cancel this run and stop its tasks?"
@@ -510,7 +535,8 @@ export default function RunView({ id, user, projects = [], navigate, onOpenCrede
         </p>
       )}
       {budgetHeld && <BudgetPanel runId={id} budget={budget} canRaise={manage && active} onRaised={load} />}
-      {run.status === 'paused' && !budgetHeld && (
+      {held && <Alert className="co-run-paused" type="info" showIcon data-testid="run-held" message={banner} />}
+      {run.status === 'paused' && !held && !budgetHeld && (
         <Alert
           className="co-run-paused"
           type="warning"

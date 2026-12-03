@@ -12,6 +12,7 @@ const payloadOf = (e) => (e && e.payload) || {}
 export function notices(task, events, handoff) {
   const out = []
   const evs = Array.isArray(events) ? events : []
+  let wasPaused = false
   for (const e of evs) {
     const p = payloadOf(e)
     if (e.type === 'recovery') {
@@ -37,6 +38,14 @@ export function notices(task, events, handoff) {
         text:
           p.message ||
           'This folder now holds a different repository than before (it may have been cloned again). Decisions and the code map may not apply.',
+      })
+    } else if (e.type === 'paused') {
+      wasPaused = true
+      out.push({ kind: 'paused', text: 'Paused by a person here. It carries on from this point when the run is resumed.' })
+    } else if (e.type === 'fresh_session' && wasPaused) {
+      out.push({
+        kind: 'fresh_after_pause',
+        text: 'This step could not carry on its earlier conversation, so it started a new one with a record of where it stopped.',
       })
     } else if (e.type === 'fresh_session' && p.credentials_changed === true) {
       out.push({

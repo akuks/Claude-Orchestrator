@@ -223,6 +223,16 @@ describe('WorkflowsView: list page', () => {
     expect(empty.querySelector('button').textContent).toContain('Start from a template')
   })
 
+  it('a run I paused is tagged Paused by you', async () => {
+    api.listWorkflows.mockResolvedValue([])
+    api.listWorkflowRuns.mockResolvedValue([
+      { id: 'r1', name: 'Ship', input: 'PR 1', status: 'running', current_stage: 0, stages: [{}], held_by_id: 'u1', held_by_name: 'Ann', held_at: '2026-12-03T14:02:00' },
+    ])
+    view = await render(<WorkflowsView user={{ id: 'u1' }} />)
+    await flush()
+    expect(view.container.querySelector('[data-testid="run-status"]').textContent).toBe('Paused by you')
+  })
+
   it('recent runs show a plain status and "step N of M"', async () => {
     api.listWorkflows.mockResolvedValue([])
     api.listWorkflowRuns.mockResolvedValue([

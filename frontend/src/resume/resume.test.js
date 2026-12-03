@@ -80,3 +80,16 @@ describe('repo_changed notice', () => {
     expect(out).toEqual([{ kind: 'repo_changed', text: 'This folder now holds a different repository than before (it may have been cloned again). Decisions and the code map may not apply.' }])
   })
 })
+
+describe('pause notices', () => {
+  it('a paused event adds a notice', async () => {
+    const { notices } = await import('./resume')
+    expect(notices(null, [{ type: 'paused', payload: {} }])[0].kind).toBe('paused')
+  })
+  it('a fresh session after a pause explains itself; without a pause it does not', async () => {
+    const { notices } = await import('./resume')
+    const kinds = (evs) => notices(null, evs).map((n) => n.kind)
+    expect(kinds([{ type: 'paused', payload: {} }, { type: 'fresh_session', payload: {} }])).toEqual(['paused', 'fresh_after_pause'])
+    expect(kinds([{ type: 'fresh_session', payload: {} }])).toEqual([])
+  })
+})
