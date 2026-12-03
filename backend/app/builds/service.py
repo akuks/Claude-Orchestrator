@@ -7,7 +7,6 @@ then calls `apply_effects`. A function refuses with `BuildError` (409 state conf
 milestone). Every write bumps `ProjectBuild.version` (SQLAlchemy's version counter), so a write based on a stale
 read fails at flush (StaleDataError) instead of losing someone else's change."""
 
-import copy
 import logging
 import os
 import uuid
@@ -55,7 +54,7 @@ from . import (
     WAITING,
 )
 from .plan import clean_milestone, clean_test_command, plan_prompt
-from .setup import ensure_agents, make_build_workflow
+from .setup import ensure_agents, make_build_workflow, pin_agents
 
 log = logging.getLogger(__name__)
 
@@ -315,6 +314,31 @@ def _left(build) -> float | None:
 
 
 NO_INPUT = "This workflow never uses the run input ({{input}}), so a milestone's text would never reach it."
+NOT_YOURS = "This workflow uses agents from a project you do not work on, so it cannot run in your build."
+
+
+async def may_use(s, user, project_id: str, stages) -> bool:
+    """Whether `user` may have a build on `project_id` run `stages` (a saved workflow's copy): what running that
+    workflow needs, a contributor role on every project its agents belong to (checks run on the build's own
+    project). An admin works on every project."""
+    from ..access import project_role
+    from ..auth import Principal
+    from ..routers.workflows import stage_projects
+
+    if user is None:
+        return False
+    agent_steps = [st for st in stages or [] if spec.stage_kind(st) == "agent"]
+    for pid in set(await stage_projects(s, agent_steps)) - {project_id}:
+        if await project_role(s, Principal(user), pid) not in ("contributor", "maintainer"):
+            return False
+    return True
+
+
+async def build_may_use(s, user, build) -> bool:
+    """may_use for a build: always true for a built-in build (its agents are on the build's project)."""
+    if build.template != CUSTOM_TEMPLATE:
+        return True
+    return await may_use(s, user, build.project_id, build.source_stages)
 
 
 async def _saved_workflow(s, workflow_id) -> Workflow:
@@ -378,11 +402,17 @@ async def start_build(s, user, project, *, title: str, goal: str, template: str 
     that saved workflow (template "custom"; `template` is ignored): 404 when it is not a saved workflow, 400 when
     no agent step uses {{input}} or its steps do not validate."""
     title, goal = _check_title(title), _check_goal(goal)
-    source = None
+    source = pinned = None
     if workflow_id is not None:
         source = await _saved_workflow(s, workflow_id)
         if not spec.uses_input(source.stages):
             raise BuildError(400, NO_INPUT)
+        try:
+            pinned = await pin_agents(s, source.stages, project.id)
+        except ValueError as e:
+            raise BuildError(400, str(e)) from None
+        if not await may_use(s, user, project.id, pinned):
+            raise BuildError(403, NOT_YOURS)
         template = CUSTOM_TEMPLATE
     elif template not in TEMPLATES:
         raise _invalid("The workflow must be one of: " + ", ".join(TEMPLATES))
@@ -398,7 +428,7 @@ async def start_build(s, user, project, *, title: str, goal: str, template: str 
     if source is not None:
         build.source_workflow_id = source.id
         build.source_name = source.name
-        build.source_stages = copy.deepcopy(list(source.stages or []))
+        build.source_stages = pinned
         build.source_budget_usd = source.budget_usd
     s.add(build)
     await s.flush()
@@ -449,10 +479,7 @@ async def approve_plan(s, build, user, version, milestones: list | None = None,
     build.milestones = [{**m, "status": M_PENDING} for m in ms]
     build.current = -1
     _clear_waiting(build, RUNNING)
-    try:
-        await make_build_workflow(s, build, include_tests=True)
-    except ValueError as e:
-        raise _invalid(str(e)) from None
+    await _rebuild(s, build)
     tests = f"tests: {build.test_command}" if build.test_command else "no tests are run"
     add_log(build, f"Plan approved by {user_name(user)}: {len(ms)} milestone{'s' if len(ms) != 1 else ''}, {tests}")
     await s.flush()
@@ -460,6 +487,17 @@ async def approve_plan(s, build, user, version, milestones: list | None = None,
 
 
 _UNSET = object()
+
+
+async def _rebuild(s, build) -> None:
+    """Bring the hidden workflow up to date after the plan or a setting changed; 422 when its steps do not validate.
+    For a build from a saved workflow a failure here never blocks the person (an agent of the copy may have been
+    deleted): the next milestone rebuilds it and fails with "Milestone N could not start: …"."""
+    try:
+        await make_build_workflow(s, build, include_tests=True)
+    except ValueError as e:
+        if build.template != CUSTOM_TEMPLATE:
+            raise _invalid(str(e)) from None
 
 # Where an edit of the pending milestones takes effect: not while planning (the plan would overwrite it), not in the
 # final review (Accept would complete milestones that never ran; add them with add_milestones there).
@@ -499,10 +537,7 @@ async def edit_build(s, build, user, version, *, title=_UNSET, stop_mode=_UNSET,
         _set_milestones(build, _replace_pending(build, milestones))
         said.append("the milestones")
     if test_command is not _UNSET or title is not _UNSET:
-        try:
-            await make_build_workflow(s, build, include_tests=True)
-        except ValueError as e:
-            raise _invalid(str(e)) from None
+        await _rebuild(s, build)
     if said:
         add_log(build, f"{user_name(user)} changed " + ", ".join(said))
     await s.flush()
@@ -656,6 +691,8 @@ async def take_over(s, build, user) -> Effects:
     """The person who started the build can no longer work on the project: `user` becomes the acting user."""
     if build.status != WAITING or build.waiting_kind != W_CREATOR_LOST:
         raise _conflict("The build does not need someone to take it over")
+    if not await build_may_use(s, user, build):
+        raise BuildError(403, NOT_YOURS)
     old = build.created_by
     build.created_by = user.id
     wf = (await s.execute(select(Workflow).where(Workflow.build_id == build.id))).scalars().first()

@@ -196,7 +196,11 @@ async def _validate_agents(s, stages: list) -> None:
 async def workflow_projects(s, wf: Workflow) -> list[str]:
     """Distinct non-null project ids of the agents its stages reference
     (each stage item's `agent` is an agent id or exact name)."""
-    stages = wf.stages or []
+    return await stage_projects(s, wf.stages or [])
+
+
+async def stage_projects(s, stages: list) -> list[str]:
+    """workflow_projects for a stages list: its agents' projects and its checks' and approvals' projects."""
     refs = {
         item.get("agent")
         for st in stages if spec.stage_kind(st) == "agent"

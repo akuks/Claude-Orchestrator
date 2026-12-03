@@ -150,13 +150,12 @@ def build_stages(template_key: str, agents: dict[str, "Agent"], project_id: str,
 
 
 def _drop(stages: list[dict], drop: set[int]) -> list[dict]:
-    """`stages` without the ones in `drop`. When any step says what it waits for (`after`), every kept step gets
-    an explicit `after` in the new numbering that waits for what it waited for before, through the dropped steps,
-    so the order of the rest never changes. max_parallel stays on stage 0."""
+    """`stages` without the ones in `drop`. A kept step that says what it waits for (`after`) gets it in the new
+    numbering, waiting for what it waited for before, through the dropped steps. A step without `after` keeps none
+    (so its {{prev}} works as before). max_parallel stays on stage 0."""
     if not drop:
         return stages
     mp = stages[0].get("max_parallel") if stages else None
-    waits = any("after" in st for st in stages)
     reach: dict[int, set[int]] = {}
     for i in range(len(stages)):
         reach[i] = set()
@@ -171,7 +170,7 @@ def _drop(stages: list[dict], drop: set[int]) -> list[dict]:
         if i in drop:
             continue
         st.pop("max_parallel", None)
-        if waits:
+        if "after" in st:
             st["after"] = sorted(new[j] for j in reach[i])
         out.append(st)
     if out and mp is not None:
@@ -179,14 +178,39 @@ def _drop(stages: list[dict], drop: set[int]) -> list[dict]:
     return out
 
 
-async def custom_stages(s, build, include_tests: bool) -> list[dict]:
-    """The build's copy of its saved workflow with a built-in build's changes: agents by id (found as a run finds
-    them; ValueError for one that no longer exists), every gate on the build's project, the gate named exactly
-    Test runs the test command (left out without tests). Prompts are used as written, except that their {{stageN}}
-    references are renumbered to stay on the same step when the Test step is left out."""
+async def pin_agents(s, stages: list, project_id: str) -> list[dict]:
+    """A copy of a saved workflow's stages with every agent named by id, done once at Start so a later agent with
+    the same name can never take a step's place. Step agents are found as a run finds them (id, else exact name);
+    ValueError for one that does not exist. A check's fixer is found as the check finds it (id, else the one agent
+    of that name in the check's project, which is the build's project); left as it is otherwise, for the check's
+    own validation to explain."""
     from ..workflow_runner import agent_finder
 
     find = await agent_finder(s)
+    out = copy.deepcopy(list(stages or []))
+    for st in out:
+        kind = spec.stage_kind(st)
+        if kind == "agent":
+            for item in st.get("items") or []:
+                agent = find(item.get("agent"))
+                if agent is None:
+                    raise ValueError(f"Unknown agent in stage '{st.get('name')}': {item.get('agent')}")
+                item["agent"] = agent.id
+        elif kind == "gate" and isinstance(st.get("fix"), dict):
+            ref = st["fix"].get("agent")
+            if isinstance(ref, str) and ref and await s.get(Agent, ref) is None:
+                named = (await s.execute(select(Agent.id).where(Agent.name == ref, Agent.project_id == project_id))
+                         ).scalars().all()
+                if len(named) == 1:
+                    st["fix"]["agent"] = named[0]
+    return out
+
+
+async def custom_stages(s, build, include_tests: bool) -> list[dict]:
+    """The build's copy of its saved workflow with a built-in build's changes: agents by id (found as a run finds
+    them at Start and pinned by id, see pin_agents; ValueError for one that no longer exists), every gate on the build's project, the gate named exactly
+    Test runs the test command (left out without tests). Prompts are used as written, except that their {{stageN}}
+    references are renumbered to stay on the same step when the Test step is left out."""
     tests = include_tests and bool((build.test_command or "").strip())
     stages = copy.deepcopy(list(build.source_stages or []))
     problems = flowgraph.validate(stages, None)  # before any step is left out and the waits renumbered
@@ -203,10 +227,9 @@ async def custom_stages(s, build, include_tests: bool) -> list[dict]:
             st["project"] = build.project_id
         elif spec.stage_kind(st) == "agent":
             for item in st.get("items") or []:
-                agent = find(item.get("agent"))
-                if agent is None:
-                    raise ValueError(f"Unknown agent in stage '{st.get('name')}': {item.get('agent')}")
-                item["agent"] = agent.id
+                ref = item.get("agent")  # an id since Start (pin_agents)
+                if not isinstance(ref, str) or await s.get(Agent, ref) is None:
+                    raise ValueError(f"Unknown agent in stage '{st.get('name')}': {ref}")
     out = _drop(stages, drop)
     _renumber(out, drop)
     return out
