@@ -4,6 +4,8 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .redaction import clean_text
+
 
 class InputFile(BaseModel):
     name: str
@@ -725,7 +727,8 @@ class StageReject(BaseModel):
     @field_validator("reason")
     @classmethod
     def _reason_len(cls, v):
-        v = (v or "").strip()
+        # Cleaned the way the runner cleans it, so a reason of only control characters is an empty one.
+        v = clean_text(v or "").strip()
         if not 1 <= len(v) <= 500:
             raise ValueError("a reason of 1 to 500 characters is required")
         return v

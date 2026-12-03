@@ -32,7 +32,7 @@ Workflow runs and checks:
 - [ ] An exported fix-it agent is saved as an id, so importing on another server fails (5c).
 - [ ] `{{prev}}` and `{{stageN.name}}` can carry check summaries across projects (5a, 5c).
 - [ ] Retry can race with stopping the other branches (7b); two agents in one project share the folder (7b).
-- [ ] A reject reason made only of control characters answers 409 (5a); the screen's check-command test is stricter than the server's (5a).
+- [ ] The screen's check-command test is stricter than the server's (5a).
 - [ ] Checks aren't sandboxed: plain `ssh` in a check still sees `~/.ssh` (5a).
 - [ ] Critical-path risk is a plain text match, so short prefixes match too much (5c).
 - [ ] A project build from a saved workflow refuses to start when a check's fix-it agent belongs to another project, because the build moves every check onto its own project.

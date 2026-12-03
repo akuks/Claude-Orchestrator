@@ -291,6 +291,20 @@ def test_approve_reject_permissions(client, monkeypatch):
     assert r.status_code == 409 and "not waiting" in r.json()["detail"]
 
 
+@pytest.mark.parametrize("reason", ["\x01\x02", "\x07 \x1b", "\u200b"])
+def test_reject_reason_of_only_control_characters_is_an_empty_reason(client, reason):
+    """Cleaned to nothing, it is refused exactly as an empty reason is (never 409); the step stays waiting."""
+    pid = _project(client)
+    stages = [{"name": "Sign", "kind": "approval", "project": pid, "message": "ok?"}]
+    rid = _run(pid, stages=stages, state={"0": {"status": "waiting_approval"}})
+    empty = client.post(f"/workflows/runs/{rid}/stages/0/reject", json={"reason": ""})
+    r = client.post(f"/workflows/runs/{rid}/stages/0/reject", json={"reason": reason})
+    assert r.status_code == empty.status_code == 422
+    assert r.json()["detail"][0]["msg"] == empty.json()["detail"][0]["msg"]
+    assert "a reason of 1 to 500 characters is required" in r.json()["detail"][0]["msg"]
+    assert client.get(f"/workflows/runs/{rid}").json()["stage_state"]["0"]["status"] == "waiting_approval"
+
+
 def test_allow_permissions(client, monkeypatch):
     pid = _project(client)
     other = _project(client)
