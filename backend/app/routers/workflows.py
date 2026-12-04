@@ -170,7 +170,8 @@ async def import_workflow(payload: ImportBody, request: Request):
 async def export_workflow(workflow_id: str):
     async with SessionLocal() as s:
         wf = await _get_saved(s, workflow_id)
-    return Response(wft.export_markdown(wf), media_type="text/markdown; charset=utf-8")
+        stages = await wft.named_stages(s, wf.stages or [])
+    return Response(wft.export_markdown(wf, stages), media_type="text/markdown; charset=utf-8")
 
 
 async def _get_saved(s, workflow_id: str) -> Workflow:

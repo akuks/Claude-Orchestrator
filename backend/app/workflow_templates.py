@@ -111,12 +111,43 @@ def templates_out() -> list[dict]:
     return out
 
 
-def export_markdown(wf) -> str:
+async def named_stages(s, stages: list) -> list:
+    """The stages with agent and project ids swapped for names, so the export imports on another server.
+    A value that is not a known id (already a name, or deleted) is left as it is."""
+    from sqlalchemy import select
+    from .models import Agent, Project
+    agents = {a.id: a.name for a in (await s.execute(select(Agent))).scalars().all()}
+    projects = {p.id: p.name for p in (await s.execute(select(Project))).scalars().all()}
+    out = []
+    for st in stages or []:
+        if not isinstance(st, dict):
+            out.append(st)
+            continue
+        st = dict(st)
+        if isinstance(st.get("items"), list):
+            items = []
+            for it in st["items"]:
+                if isinstance(it, dict) and isinstance(it.get("agent"), str):
+                    it = {**it, "agent": agents.get(it["agent"], it["agent"])}
+                items.append(it)
+            st["items"] = items
+        if isinstance(st.get("project"), str):
+            st["project"] = projects.get(st["project"], st["project"])
+        fix = st.get("fix")
+        if isinstance(fix, dict) and isinstance(fix.get("agent"), str):
+            st["fix"] = {**fix, "agent": agents.get(fix["agent"], fix["agent"])}
+        out.append(st)
+    return out
+
+
+def export_markdown(wf, stages: list | None = None) -> str:
     desc = wf.description or ""
-    doc = {"name": wf.name, "description": desc, "stages": wf.stages or []}
+    if stages is None:
+        stages = wf.stages or []
+    doc = {"name": wf.name, "description": desc, "stages": stages}
     if wf.budget_usd is not None:
         doc["budget_usd"] = wf.budget_usd
-    mp = flowgraph.get_max_parallel(wf.stages or [])
+    mp = flowgraph.get_max_parallel(stages)
     if mp != flowgraph.DEFAULT_MAX_PARALLEL:
         doc["max_parallel"] = mp
     shown = desc.replace("```", "'''")

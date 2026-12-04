@@ -128,7 +128,13 @@ async def _project(s, st: dict, name: str, required: bool) -> str | None:
         return None
     p = await s.get(Project, pid)
     if p is None:
-        raise ValueError(f"Step '{name}': unknown project {pid}")
+        named = (await s.execute(select(Project).where(Project.name == pid))).scalars().all()
+        if len(named) > 1:
+            raise ValueError(f"Step '{name}': project name {pid} is ambiguous, use its id")
+        if not named:
+            raise ValueError(f"Step '{name}': unknown project {pid}")
+        p = named[0]
+        pid = p.id
     if not (p.directory or "").strip():
         raise ValueError(f"Step '{name}': project {p.name} has no directory")
     return pid
