@@ -1702,6 +1702,8 @@ Reviewer, Checker) plus approval and gate stages.
   by the normal check.
 - **Export.** `GET /workflows/{id}/export` returns Markdown with a title, the
   description and exactly one fenced `json` block holding `{name, description, stages}`.
+  Agents and projects are written by name, not id, so an export imports on another
+  server that has the same names.
 - **Import (admin).** `POST /workflows/import` takes `{text}` (at most 64 KB, exactly
   one `json` block) or `{project_id, file}` for a file from the project's
   `.claude-orchestrator/workflows/` folder (own-trust projects only; at most 20 files,

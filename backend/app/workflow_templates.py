@@ -111,12 +111,57 @@ def templates_out() -> list[dict]:
     return out
 
 
-def export_markdown(wf) -> str:
+async def named_stages(s, stages: list) -> list:
+    """The stages with agent and project ids swapped for names, so the export imports on another server.
+    A value that is not a known id (already a name, or deleted) is left as it is."""
+    from sqlalchemy import select
+    from .models import Agent, Project
+    from collections import Counter
+    all_agents = (await s.execute(select(Agent))).scalars().all()
+    all_projects = (await s.execute(select(Project))).scalars().all()
+    agents = {a.id: a for a in all_agents}
+    agent_names = Counter(a.name for a in all_agents)
+    projects = {p.id: p.name for p in all_projects}
+    project_names = Counter(p.name for p in all_projects)
+    in_project = Counter((a.project_id, a.name) for a in all_agents)
+
+    def agent_name(ref):
+        a = agents.get(ref)
+        return a.name if a is not None and agent_names[a.name] == 1 else ref
+
+    out = []
+    for st in stages or []:
+        if not isinstance(st, dict):
+            out.append(st)
+            continue
+        st = dict(st)
+        pid = st.get("project")  # the id, before it is renamed: a fix-it agent's name resolves inside it
+        if isinstance(st.get("items"), list):
+            items = []
+            for it in st["items"]:
+                if isinstance(it, dict) and isinstance(it.get("agent"), str):
+                    it = {**it, "agent": agent_name(it["agent"])}
+                items.append(it)
+            st["items"] = items
+        if isinstance(pid, str) and pid in projects and project_names[projects[pid]] == 1:
+            st["project"] = projects[pid]
+        fix = st.get("fix")
+        if isinstance(fix, dict) and isinstance(fix.get("agent"), str):
+            a = agents.get(fix["agent"])
+            if a is not None and a.project_id == pid and in_project[(pid, a.name)] == 1:
+                st["fix"] = {**fix, "agent": a.name}
+        out.append(st)
+    return out
+
+
+def export_markdown(wf, stages: list | None = None) -> str:
     desc = wf.description or ""
-    doc = {"name": wf.name, "description": desc, "stages": wf.stages or []}
+    if stages is None:
+        stages = wf.stages or []
+    doc = {"name": wf.name, "description": desc, "stages": stages}
     if wf.budget_usd is not None:
         doc["budget_usd"] = wf.budget_usd
-    mp = flowgraph.get_max_parallel(wf.stages or [])
+    mp = flowgraph.get_max_parallel(stages)
     if mp != flowgraph.DEFAULT_MAX_PARALLEL:
         doc["max_parallel"] = mp
     shown = desc.replace("```", "'''")

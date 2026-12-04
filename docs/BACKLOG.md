@@ -28,7 +28,6 @@ From project builds (PR #41):
 
 Workflow runs and checks:
 - [ ] Side-by-side agents in one step can together go over the spending limit (5c).
-- [ ] An exported fix-it agent is saved as an id, so importing on another server fails (5c).
 - [ ] `{{prev}}` and `{{stageN.name}}` can carry check summaries across projects (5a, 5c).
 - [ ] A resumed step's usage row can miss one segment's estimate: cancelled during a retry backoff (the failed segment) or cancelled while queued again after a restart recovery (the cut-off segment); the step total misses the second too.
 - [ ] A reject reason that is refused (422) shows the raw validator message ("Value error, …") on the screen (5a).
