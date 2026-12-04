@@ -116,26 +116,40 @@ async def named_stages(s, stages: list) -> list:
     A value that is not a known id (already a name, or deleted) is left as it is."""
     from sqlalchemy import select
     from .models import Agent, Project
-    agents = {a.id: a.name for a in (await s.execute(select(Agent))).scalars().all()}
-    projects = {p.id: p.name for p in (await s.execute(select(Project))).scalars().all()}
+    from collections import Counter
+    all_agents = (await s.execute(select(Agent))).scalars().all()
+    all_projects = (await s.execute(select(Project))).scalars().all()
+    agents = {a.id: a for a in all_agents}
+    agent_names = Counter(a.name for a in all_agents)
+    projects = {p.id: p.name for p in all_projects}
+    project_names = Counter(p.name for p in all_projects)
+    in_project = Counter((a.project_id, a.name) for a in all_agents)
+
+    def agent_name(ref):
+        a = agents.get(ref)
+        return a.name if a is not None and agent_names[a.name] == 1 else ref
+
     out = []
     for st in stages or []:
         if not isinstance(st, dict):
             out.append(st)
             continue
         st = dict(st)
+        pid = st.get("project")  # the id, before it is renamed: a fix-it agent's name resolves inside it
         if isinstance(st.get("items"), list):
             items = []
             for it in st["items"]:
                 if isinstance(it, dict) and isinstance(it.get("agent"), str):
-                    it = {**it, "agent": agents.get(it["agent"], it["agent"])}
+                    it = {**it, "agent": agent_name(it["agent"])}
                 items.append(it)
             st["items"] = items
-        if isinstance(st.get("project"), str):
-            st["project"] = projects.get(st["project"], st["project"])
+        if isinstance(pid, str) and pid in projects and project_names[projects[pid]] == 1:
+            st["project"] = projects[pid]
         fix = st.get("fix")
         if isinstance(fix, dict) and isinstance(fix.get("agent"), str):
-            st["fix"] = {**fix, "agent": agents.get(fix["agent"], fix["agent"])}
+            a = agents.get(fix["agent"])
+            if a is not None and a.project_id == pid and in_project[(pid, a.name)] == 1:
+                st["fix"] = {**fix, "agent": a.name}
         out.append(st)
     return out
 

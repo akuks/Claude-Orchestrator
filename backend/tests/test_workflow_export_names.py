@@ -128,3 +128,48 @@ def test_deleted_agent_written_raw(client):
     assert doc["stages"][1]["fix"]["agent"] == fname
     r = client.post("/workflows/import", json={"text": md})
     assert r.status_code == 422 and sid in r.text
+
+
+def test_ambiguous_step_agent_keeps_id(client):
+    pid, pname, sid, sname, fid, fname = _world()
+    _mk_agent(sname)
+    wf = _save(client, _stages(sid, pid, fid))
+    md, doc = _exported(client, wf["id"])
+    assert doc["stages"][0]["items"][0]["agent"] == sid
+    r = client.post("/workflows/import", json={"text": md})
+    assert r.status_code == 201, r.text
+    assert r.json()["stages"][0]["items"][0]["agent"] == sid
+
+
+def test_ambiguous_fix_agent_keeps_id(client):
+    pid, pname, sid, sname, fid, fname = _world()
+    _mk_agent(fname, pid=pid)  # same name, same project
+    wf = _save(client, _stages(sid, pid, fid))
+    md, doc = _exported(client, wf["id"])
+    assert doc["stages"][1]["fix"]["agent"] == fid
+    r = client.post("/workflows/import", json={"text": md})
+    assert r.status_code == 201, r.text
+    assert r.json()["stages"][1]["fix"]["agent"] == fid
+
+
+def test_fix_agent_name_in_other_project_still_named(client):
+    pid, pname, sid, sname, fid, fname = _world()
+    pid2, _ = _mk_project()
+    _mk_agent(fname, pid=pid2)  # same name, other project: unique inside the check's project
+    wf = _save(client, _stages(sid, pid, fid))
+    md, doc = _exported(client, wf["id"])
+    assert doc["stages"][1]["fix"]["agent"] == fname
+    r = client.post("/workflows/import", json={"text": md})
+    assert r.status_code == 201, r.text
+    assert r.json()["stages"][1]["fix"]["agent"] == fid
+
+
+def test_ambiguous_project_keeps_id(client):
+    pid, pname, sid, sname, fid, fname = _world()
+    _mk_project(pname)
+    wf = _save(client, _stages(sid, pid, fid))
+    md, doc = _exported(client, wf["id"])
+    assert doc["stages"][1]["project"] == pid
+    r = client.post("/workflows/import", json={"text": md})
+    assert r.status_code == 201, r.text
+    assert r.json()["stages"][1]["project"] == pid
