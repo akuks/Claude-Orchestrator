@@ -19,6 +19,22 @@ A call that needs a person pauses until another maintainer approves it from the
 browser. Nobody approves their own agent's actions, and a call nobody answers is
 denied. The full rules are under [Agent guard (co-guard)](#agent-guard-co-guard).
 
+![An agent tries to TRUNCATE a production table; co-guard pauses it, a person rejects it with a reason, and the agent stops](docs/screenshots/co-guard-reject.gif)
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/approvals.png" alt="Approvals inbox: an rm -rf outside the project waits for a person"><br><sub><b>Ask a person:</b> the call waits in the approvals inbox.</sub></td>
+<td width="50%"><img src="docs/screenshots/run-denied.png" alt="A run where co-guard blocked rm -rf ~"><br><sub><b>Deny:</b> <code>rm -rf ~</code> is blocked, and nobody can approve it.</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/run-allowed.png" alt="A run that read, edited and tested code with no interruptions"><br><sub><b>Allow:</b> everyday reads, edits and tests run without stopping.</sub></td>
+<td><img src="docs/screenshots/tasks.png" alt="The task list for a team"><br><sub>Every run, its status and its cost in one list.</sub></td>
+</tr>
+</table>
+
+<sub>The screenshots come from a demo copy with made-up data. A stand-in for the
+`claude` CLI drives the agent, and every verdict above comes from the real co-guard hook.</sub>
+
 On top of the guard, the app adds a queue, a login per person, project memory,
 schedules and workflows.
 
