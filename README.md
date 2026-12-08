@@ -1,5 +1,33 @@
 # Claude-Orchestrator
 
+**Your team runs Claude Code. Who approves what it does?**
+
+A self-hosted control room for AI coding agents, built for teams.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)
+
+**co-guard checks every tool call before it runs** and gives one of three verdicts:
+
+| Verdict | Example |
+|---|---|
+| ✅ **Allow** | Reads, edits inside the project, builds, tests, `git` on a feature branch |
+| ✋ **Ask a person** | `rm -rf` outside the project, a force-push to `main`, a `DROP TABLE`, touching `.env` |
+| ⛔ **Deny** | `rm -rf ~`, or anything that touches the orchestrator itself |
+
+A call that needs a person pauses until another maintainer approves it from the
+browser. Nobody approves their own agent's actions, and a call nobody answers is
+denied. The full rules are under [Agent guard (co-guard)](#agent-guard-co-guard).
+
+On top of the guard, the app adds a queue, a login per person, project memory,
+schedules and workflows.
+
+> **Experimental.** Some parts have been tested only against a mock `claude`
+> CLI, including the token and cost figures, which are estimates until checked
+> against a real run. The full list is under [Check on a real run](#check-on-a-real-run).
+
+---
+
 A self-hosted web app for running Claude Code as a team. People start, watch,
 approve, continue and review Claude Code tasks from a browser instead of one-off
 terminal sessions. Where `claude` runs one agent on your machine, this runs many,
@@ -12,9 +40,7 @@ gates, the code map) are adapted from the open-source **jspark-forge** Claude Co
 plugin (MIT); see
 [`docs/research/jspark-forge-feature-inventory.md`](docs/research/jspark-forge-feature-inventory.md).
 
-> **Status:** several parts are tested only against a mock `claude`: see
-> [Check on a real run](#check-on-a-real-run). Upgrading? Read
-> [Upgrade notes](#upgrade-notes) first.
+> **Upgrading?** Read [Upgrade notes](#upgrade-notes) first.
 
 ## Contents
 
@@ -2766,7 +2792,7 @@ screen tests can time out; `npx vitest run --testTimeout=30000` gives them room.
 
 ## Check on a real run
 
-The tests and the end-to-end checks use a mock `claude`. These parts have not yet
+**Status: experimental.** The tests and the end-to-end checks use a mock `claude`. These parts have not yet
 been checked against the real `claude` CLI (or the real outside tool). Until they
 are, treat what they show as unconfirmed. Tick them off on your first live runs.
 
@@ -2861,3 +2887,9 @@ processes can't accumulate (a stack of stale schedulers is the usual cause of
 duplicate scheduled runs and API rate-limit contention). For a durable deployment,
 run the backend under a process manager (systemd) or a container with
 `ANTHROPIC_API_KEY` set.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
