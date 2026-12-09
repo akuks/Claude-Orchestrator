@@ -83,3 +83,9 @@ export function userTag(st, now) {
   if (st.banner?.kind === 'warning') return { color: 'gold', text: 'Close to limit' }
   return null
 }
+
+// Claude reports how much of the plan window is used as a 0-1 fraction.
+export function usedText(utilization) {
+  if (typeof utilization !== 'number' || Number.isNaN(utilization)) return 'not reported'
+  return `${Math.round(utilization * 100)} % used`
+}
