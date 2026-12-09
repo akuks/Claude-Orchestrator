@@ -91,6 +91,12 @@ def home_dir() -> Path:
     return home
 
 
+def _empty_file(path: Path) -> Path:
+    """An empty config file (npm refuses the same path, e.g. /dev/null, as both its user and global config)."""
+    path.touch(mode=0o600, exist_ok=True)
+    return path
+
+
 def index_env(project) -> dict[str, str]:
     """The gate env (no credentials; the project's own env values are passed) with its own HOME, npm's
     user/global config off and the repo-local git config's command hooks switched off for every git the tool
@@ -108,8 +114,8 @@ def index_env(project) -> dict[str, str]:
         "GIT_CONFIG_VALUE_0": "false",
         "GIT_CONFIG_KEY_1": "core.hooksPath",
         "GIT_CONFIG_VALUE_1": "/dev/null",
-        "npm_config_userconfig": "/dev/null",
-        "npm_config_globalconfig": "/dev/null",
+        "npm_config_userconfig": str(_empty_file(home / "npmrc-user")),
+        "npm_config_globalconfig": str(_empty_file(home / "npmrc-global")),
         "NPM_CONFIG_UPDATE_NOTIFIER": "false",
         "npm_config_fund": "false",
         "npm_config_audit": "false",
