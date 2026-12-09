@@ -263,6 +263,7 @@ any other origin must be added, or live task streams are rejected.
 | `CO_ADMIN_EMAIL` / `CO_ADMIN_PASSWORD` | *(unset)* | Bootstrap first admin (else use the setup screen) |
 | `CO_BIND_HOST` | `127.0.0.1` | Interface `start.sh` binds the backend to (shell or `backend/.env`). Also co-guard's **approval address**: use a literal IP (a hostname is resolved once and must have exactly one address; `0.0.0.0` means loopback). Logged at startup |
 | `CO_BACKEND_PORT` | `8200` | Backend port (`start.sh` reads it from the shell or `backend/.env` and passes it on); the approval address's port |
+| `CO_GUARD_ALLOWED_HOSTS` | *(empty)* | Hosts co-guard's `send-data` rule lets a command send a body to without asking (comma list or JSON list; `*` patterns, case-insensitive, e.g. `*.github.com`). `localhost`, `127.0.0.1`, `::1` and `0.0.0.0` are always allowed |
 | `CO_NOTIFY_WEBHOOK` | *(unset)* | A Slack-style incoming webhook. When set, a project build that starts waiting for a person posts one short message (its title, the plain reason and a link) there. Off when unset |
 | `CO_PUBLIC_URL` | *(unset)* | The UI's public base URL, for links in notifications and the editor setup address |
 | `CO_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Reverse-proxy IP(s) trusted for `X-Forwarded-For` (read by `start.sh` from the shell or `backend/.env`; not by the app) |
@@ -564,8 +565,8 @@ hook checks **every tool call** before it runs, with the task's policy:
 
 | Decision | What |
 |---|---|
-| **Allowed** | Everyday work: reads, edits inside the project, builds, tests, `git` on feature branches, `rm -rf` inside the project or strictly inside a temp dir (`/tmp/…`, `$TMPDIR/…`, `/private/var/folders/…` — never the temp root itself) |
-| **Needs approval** (a person, once) | `rm -rf` outside the project (or of the project / its `.git`), force-push to `main`/`master`, `git reset --hard`, `git clean -fdx`, `git stash drop`, secret files (`.env`, keys, `secrets.yml`; source and docs such as `secrets.ts` or `docs/secrets.md` are free), wide `chmod`, `curl … \| sh`, `.git/config` / hooks, Claude Code settings / hooks / agents / `.mcp.json`, commands too unclear to check, MCP tools set to *Require approval*, **unknown tools** |
+| **Allowed** | Everyday work: reads (except secret files, below), edits inside the project, builds, tests, `git` on feature branches, `rm -rf` inside the project or strictly inside a temp dir (`/tmp/…`, `$TMPDIR/…`, `/private/var/folders/…` — never the temp root itself) |
+| **Needs approval** (a person, once) | `rm -rf` outside the project (or of the project / its `.git`), force-push to `main`/`master`, `git reset --hard`, `git clean -fdx`, `git stash drop`, secret files (`.env`, keys, `secrets.yml`; source and docs such as `secrets.ts` or `docs/secrets.md` are free), **reading** a secret file (`secret-read`: `Read`, `Grep`/`Glob` aimed at one or at `~/.ssh`, `cat .env`, `source .env`, `cp ~/.ssh/id_rsa …`, `curl -d @.env`), **sending data** to a host that is not local or in `CO_GUARD_ALLOWED_HOSTS` (`send-data`: a `curl`/`wget`/`http` body, upload or form post; `nc`/`socat`/`telnet`), wide `chmod`, `curl … \| sh`, `.git/config` / hooks, Claude Code settings / hooks / agents / `.mcp.json`, commands too unclear to check, MCP tools set to *Require approval*, **unknown tools** |
 | **Needs approval** (database) | `sql-destroy`: `DROP TABLE/DATABASE/SCHEMA`, `TRUNCATE`, `DELETE` without `WHERE` sent to any database client or database MCP server, local ones included. `db-write`: any non-read statement, script file or unknown stdin sent to a target that is neither local nor dev; `prisma db push` / `migrate deploy|resolve|reset`, `supabase db push`; database MCP write tools (not on *Dev* servers) |
 | **Needs approval** (policy) | `guest-quarantine`: the repo's install / build / test / run commands in a quarantined project (also with the built-in rules off). `org.<slug>` / `project.<slug>` / `repo.<slug>` *confirm* rules |
 | **Denied** (never approvable) | `rm -rf ~` / `/`, anything touching the orchestrator itself (its code, `.env`, DB, venv, the guard, other tasks' data, the Claude config dir) — **self-protection**, commands too complex to parse, MCP tools set to *Block*, the PowerShell tool |
@@ -726,6 +727,14 @@ are dropped then too). A decision in the last 5 s of the agent's wait gets
 "the agent is giving up on this request; try again in a few seconds".
 
 ### Seatbelt limits
+
+**Known limits of `secret-read` and `send-data`.** Interpreter code
+(`python -c "open('.env')"`) and files read by a program the agent runs are not
+seen: co-guard reads command text only (task isolation is the real fix).
+`WebFetch` URLs can carry data in the query string and are not checked. A secret
+file name or a host built from a variable is unknown, so a name is not a hit and
+a host counts as not allowed. Set `CO_GUARD_ALLOWED_HOSTS` (comma or JSON list of
+host patterns such as `*.github.com`) to let known hosts receive data.
 
 co-guard is a **seatbelt, not a sandbox**: it reads the command text and tool
 input before a call runs, not what the program then does. Accepted limits
