@@ -38,9 +38,9 @@ denied. The full rules are under [Agent guard (co-guard)](#agent-guard-co-guard)
 On top of the guard, the app adds a queue, a login per person, project memory,
 schedules and workflows.
 
-> **Experimental.** Some parts have been tested only against a mock `claude`
-> CLI, including the token and cost figures, which are estimates until checked
-> against a real run. The full list is under [Check on a real run](#check-on-a-real-run).
+> **Experimental.** The automated tests use a mock `claude` CLI. On 2026-12-09 the
+> 20 real-run checks were run against the real CLI: most passed, token and cost figures
+> included, and a few points are still open. See [Check on a real run](#check-on-a-real-run).
 
 ---
 
@@ -1184,7 +1184,9 @@ best-matching touches entry), then newest, and a
 decision is shown **once per conversation and per helper**; after a context
 compaction they can be shown again. The notes are data, not orders, and tell the
 agent: if the change would contradict one, do not make it, file a question with
-your recommendation and end the turn. Each showing is logged on the run as
+your recommendation and end the turn. The note arrives as the edit is about to run, so on a real
+run an agent may make the edit first and then revert it and ask; check the diff when an agent says
+it reverted. Each showing is logged on the run as
 *Showed D-012, D-015 before editing path*. The matching is time-boxed (0.15 s and
 4000 pattern checks per note), so a pile of very costly glob patterns cannot slow an
 edit down. Decisions are checked newest first; when the time box runs out the older
@@ -1720,7 +1722,8 @@ says what it waits for runs one step after another.
   "Step 4 waits for step 6, which comes later." or "Run at most 1 to 4 steps at once."
 - **On the run page** every step that is working shows "Running" at the same time; the header still
   reads "N of M steps done". A step that fails stops the others that are working, the same way Cancel
-  does; Retry continues. "Run again from here" restarts that step and every step that waits for it.
+  does; Retry continues. Inside **one** step, agents are not stopped when one of them fails: the run
+  shows "failed" while the others finish their turn. "Run again from here" restarts that step and every step that waits for it.
   Approvals waiting for a person do not stop other steps; the run shows "Waiting for you" only when
   nothing else can run. A step that waits for several steps gets their results one after another,
   each under "From <step name>:" in "the previous step's result".
@@ -2818,81 +2821,69 @@ screen tests can time out; `npx vitest run --testTimeout=30000` gives them room.
 
 ## Check on a real run
 
-**Checked on 2026-12-09** against `claude` 2.1.340: 15 of the 20 items below pass or were fixed;
-see [the results](docs/research/real-run-check-2026-12-09.md) for each one and what is still open.
+The automated tests use a mock `claude`. On **2026-12-09** each item below was run against the real `claude`
+CLI 2.1.340 through a scratch copy of the app. The results, with the numbers, are in
+[docs/research/real-run-check-2026-12-09.md](docs/research/real-run-check-2026-12-09.md).
+**✅** passed, **⚠️** partly confirmed (what is still open is said), **⬜** not checked yet. Re-check the
+items marked ⚠️ or ⬜ on your first live runs, and all of them after a Claude Code CLI update.
 
-**Status: experimental.** The tests and the end-to-end checks use a mock `claude`. These parts have not yet
-been checked against the real `claude` CLI (or the real outside tool). Until they
-are, treat what they show as unconfirmed. Tick them off on your first live runs.
-
-1. **Token care:** one real run showed input and cache sums exact, output only a
-   floor while running (the result's total replaces it), and 1-hour cache writes
-   priced at 2x input. Still open: whether the result's totals include helper
-   agents' tokens.
+1. ✅ **Token care:** input and cache sums are exact. Output is only a floor while a step runs, and the result's
+   total replaces it. 1-hour cache writes are priced at 2× input, so the estimate matched the real cost exactly.
+   Still open: whether the result's totals include helper agents' tokens.
    ([Token care and questions](#token-care-and-questions))
-2. **Claude plan limits:** one real run showed `rate_limit_event` is sent, `resetsAt`
-   is in seconds, `utilization` is 0-1 inside `unifiedWindows[rateLimitType]`. Still
-   open: what a run that hits the limit prints. ([Claude plan limits](#claude-plan-limits))
-3. **Ask about this run:** that the `--output-format json` result carries `result` and
-   `total_cost_usd`, and that the disallowed tools are really off.
-   ([Ask about this run](#ask-about-this-run))
-4. **Decision memory:** that the notes co-guard adds before an edit reach the model and
-   that agents stop and ask when a change would contradict one.
+2. ⚠️ **Claude plan limits:** `rate_limit_event` is sent, `resetsAt` is in seconds, and usage (0–1) is read from
+   `unifiedWindows[rateLimitType]`. Still open: what a run that hits the limit prints.
+   ([Claude plan limits](#claude-plan-limits))
+3. ✅ **Ask about this run:** the JSON result carries `result` and `total_cost_usd`, and the disallowed tools
+   are really off. ([Ask about this run](#ask-about-this-run))
+4. ⚠️ **Decision memory:** the note reaches the model before an edit. Asked to break a decision, the agent made
+   the edit, then reverted it and filed a question. It does not reliably stop *before* the edit.
    ([Decision memory](#decision-memory))
-5. **Suggested decisions:** that `claude` answers the two suggestion prompts in the
-   format the parser expects, what they cost, and that agents file suggestions from
-   the index line. ([Suggested decisions](#suggested-decisions))
-6. **Briefs:** that the "Outside the task brief" deny reason reaches the model as
-   worded (so it stops and reports), and that agents follow the brief text.
-   ([Helper tiers and briefs](#helper-tiers-and-briefs))
-7. **Command gates:** check commands against a real project and test runner (only
-   `true` / `false` were run end to end). ([Command gates](#command-gates))
-8. **Workflow run control:** approve ahead, the project check lock and "Run again from
-   here" on a run with real agents. ([Workflow run control](#workflow-run-control))
-9. **Steps side by side:** several real agent steps running at once, and a failure
-   stopping the others. ([Steps side by side](#steps-side-by-side))
-10. **Code map:** the default build command
-    (`npx -y codebase-memory-mcp@0.12.1 cli index_repository`) against the real tool.
-    A real run showed npm 10.9.4 refuses the same path as both its user and global
-    config, so each now gets its own empty file.
+5. ⚠️ **Suggested decisions:** after a run with a commit, the reply was read and gave one sensible suggestion.
+   Still open: thread-close lessons, and agents filing suggestions on their own.
+   ([Suggested decisions](#suggested-decisions))
+6. ✅ **Briefs:** agents follow the brief text, and the "Outside the task brief" deny reason reaches the model
+   word for word; it stops and reports. ([Helper tiers and briefs](#helper-tiers-and-briefs))
+7. ✅ **Command gates:** a real `python3 -m unittest` passed (exit 0); with a broken test it failed (exit 1) and
+   stopped the run. ([Command gates](#command-gates))
+8. ⚠️ **Workflow run control:** approve ahead and "Run again from here" work with real agents. Still open: the
+   project check lock. ([Workflow run control](#workflow-run-control))
+9. ✅ **Steps side by side:** two real agent steps ran at once, and a failure in one stopped the other within a
+   second. Two agents inside the **same** step are not stopped (see the section). ([Steps side by side](#steps-side-by-side))
+10. ⚠️ **Code map:** npm refused the same path as both its user and global config; each now gets its own empty
+    file. Still open: a full build with the real tool. It cannot start while another codebase-memory-mcp
+    process with a different cache folder runs on the same account (for example from a Claude Code plugin).
     ([Code map](#code-map))
-11. **Connected tools:** real stdio tools starting from their private folder; if one
+11. ✅ **Connected tools:** a real stdio tool started from its private folder and the agent called it; if one
     stops working, turn on **Start in the project folder**.
     ([Where connected tools start](#where-connected-tools-start))
-12. **Recommended tools:** the Chrome DevTools (`chrome-devtools-mcp@1.13.0`) and
-    shadcn (`shadcn@4.23.0 mcp`) presets, and that agents load the design skills.
+12. ⚠️ **Recommended tools:** both presets (`chrome-devtools-mcp@1.13.0`, `shadcn@4.23.0 mcp`) start. Still open:
+    that agents load the design skills.
     ([Recommended tools](#recommended-tools-for-projects-with-a-user-interface))
-13. **Published links:** that real tools' answers carry the link the card looks for.
+13. ⬜ **Published links:** that real tools' answers carry the link the card looks for.
     ([Published outside the project](#published-outside-the-project))
-14. **Upkeep:** handoffs closing after a real success, the code-map note at task start,
-    and decisions shown before a real shell write.
-    ([Upkeep](#upkeep-closed-handoffs-tidying-sharper-notes))
-15. **Guard plugin check and failed tool calls:** that `claude plugin validate` exists and answers as the **Guard plugin** check expects, and
-    that the CLI sends `PostToolUseFailure` for a failed tool call (the guard writes its "done" line from it).
-    ([System health](#system-health))
-16. **UI checks:** that the browsers are installed where the checks find them (set `PLAYWRIGHT_BROWSERS_PATH` in the
-    project's environment), and that the **Screens** step runs the three scripts on a real project.
+14. ⚠️ **Upkeep:** handoffs close after a real success. Still open: the code-map note at task start, and
+    decisions shown before a real shell write. ([Upkeep](#upkeep-closed-handoffs-tidying-sharper-notes))
+15. ✅ **Guard plugin check and failed tool calls:** `claude plugin validate` exists and accepts co-guard, and the
+    CLI sends `PostToolUseFailure` with `tool_use_id`. ([System health](#system-health))
+16. ⬜ **UI checks:** that the browsers are installed where the checks find them (set `PLAYWRIGHT_BROWSERS_PATH` in
+    the project's environment), and that the **Screens** step runs the three scripts on a real project.
     Screenshot baselines depend on the operating system: record them on the system that runs the checks with
-    `npm run test:ui:update`. Lighthouse needs the app to start on port 3000. Scores close to the thresholds can flicker
-    from one run to the next. ([Workflow templates](#workflow-templates))
-17. **Personal preferences:** whether the installed Claude Code CLI accepts the system prompt from a file, so it no
-    longer appears in the start command. ([Personal preferences](#personal-preferences))
-18. **Editor connections:** connect a real Claude Code and a real Cursor with a new key and run each of the four tools
-    (list projects, list decisions, decisions for a path, get a decision). Check that Cursor accepts a decision number
-    given as a number or as "D-003", and that neither editor sends an `Origin` header (the server refuses one).
-    ([Team decisions in your editor](#team-decisions-in-your-editor))
-19. **Project builds:** build a small real project end to end (for example a one-page site with a test command)
-    with the real `claude`: check that the plan arrives and can be edited and approved, that each milestone runs as
-    its own workflow run you can open, that "Stop for me" stops where it says, that a step needing a person
-    (a guard ask, a critical-task approval or an "Allow and run") is left to you, that nothing is pushed or merged,
-    and that the final review lists real gaps you can turn into new milestones. Also stop and restart the server in
-    the middle of a milestone and check that the build carries on without starting that milestone twice.
+    `npm run test:ui:update`. Lighthouse needs the app to start on port 3000. Scores close to the thresholds can
+    flicker from one run to the next. ([Workflow templates](#workflow-templates))
+17. ✅ **Personal preferences:** the CLI accepts the system prompt from a file
+    (`--append-system-prompt-file`). ([Personal preferences](#personal-preferences))
+18. ⬜ **Editor connections:** connect a real Claude Code and a real Cursor with a new key and run each of the four
+    tools (list projects, list decisions, decisions for a path, get a decision). Check that Cursor accepts a
+    decision number given as a number or as "D-003", and that neither editor sends an `Origin` header (the server
+    refuses one). ([Team decisions in your editor](#team-decisions-in-your-editor))
+19. ✅ **Project builds:** a one-page site went plan → approve → 2 milestones (each its own run) → final review,
+    stopping after each milestone, with nothing pushed. A server restart during a milestone started nothing twice.
+    Still open: a final review that lists gaps (this one found none), and a guard ask inside a milestone.
     ([Project builds](#project-builds))
-20. **Pause and resume:** pause a run with real agents mid-step and mid-check, and look at the project's processes
-    (the step's `claude` and the tools it started should be gone, its step marked paused, not failed); resume and
-    check that each agent carries on in its own conversation, and that a step whose conversation cannot be
-    continued starts a new one and says so in the run log. Also pause and resume a running build, and stop and restart the server while a run is paused.
-    ([Workflow run control](#workflow-run-control))
+20. ✅ **Pause and resume:** pausing killed the step's `claude` and the build it ran, and marked the step paused,
+    not failed. On resume the agent carried on in its own conversation. Still open: pausing a build, and a
+    server restart while a run is paused. ([Workflow run control](#workflow-run-control))
 
 ---
 
