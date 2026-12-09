@@ -5,7 +5,7 @@ stores into the new keys of the task's policy file (``rules`` module
 docstring) and says what the worker must add to the ``claude`` command:
 
 * ``policy`` - ``trust``, ``quarantine``, ``on_no_answer``,
-  ``readonly_paths``, ``custom_rules``, ``disabled_rules``, ``db_dev``,
+  ``readonly_paths``, ``custom_rules``, ``disabled_rules``, ``allowed_hosts``, ``db_dev``,
   ``mcp_servers``, ``mcp_defaults``, ``grants`` and ``regex_budget_ms``; ``decisions`` (the project's active
   decisions, ``decisions.snapshot``) and ``decisions_index`` only when trust is ``own``, the ground-rules
   switch ``decisions`` is on and the project has active decisions (phase 4a). The
@@ -58,6 +58,7 @@ from sqlalchemy import select
 
 from ..access import project_role
 from ..briefs import render, scope
+from ..config import settings
 from ..auth import Principal
 from ..decisions import snapshot as decisions_snapshot
 from ..decisions.texts import SUGGEST_LINE
@@ -315,6 +316,7 @@ async def gather(s, *, task, project, owner_id: str | None, mcp: dict | None,
         "readonly_paths": readonly,
         "custom_rules": rules,
         "disabled_rules": list(org["disabled_rules"]),
+        "allowed_hosts": list(settings.guard_allowed_hosts),
         "db_dev": list(org["dev_db_patterns"]),
         "mcp_servers": dict(servers) if isinstance(servers, dict) else {},
         "mcp_defaults": dict(defaults) if isinstance(defaults, dict) else {},
