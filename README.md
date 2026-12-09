@@ -2818,6 +2818,9 @@ screen tests can time out; `npx vitest run --testTimeout=30000` gives them room.
 
 ## Check on a real run
 
+**Checked on 2026-12-09** against `claude` 2.1.340: 15 of the 20 items below pass or were fixed;
+see [the results](docs/research/real-run-check-2026-12-09.md) for each one and what is still open.
+
 **Status: experimental.** The tests and the end-to-end checks use a mock `claude`. These parts have not yet
 been checked against the real `claude` CLI (or the real outside tool). Until they
 are, treat what they show as unconfirmed. Tick them off on your first live runs.
