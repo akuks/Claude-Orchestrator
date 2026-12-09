@@ -18,6 +18,7 @@ describe('rule names', () => {
       'rm-rf-outside', 'git-force-push-main', 'git-reset-hard', 'git-clean-fdx', 'git-stash-drop', 'secret-files',
       'chmod-wide', 'pipe-to-shell', 'self-protect', 'mcp-require-approval', 'mcp-block', 'git-internals',
       'agent-config', 'uncertain-command', 'unparseable', 'unsupported-shell', 'unknown-tool',
+      'secret-read', 'send-data',
     ]) {
       expect(RULE_NAMES[id], id).toBeTruthy()
       expect(ruleName(id)).not.toBe(id)
