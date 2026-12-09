@@ -7,9 +7,11 @@ id, or ``"org"`` for the org fallback key) in ``plan_limit_status``: the raw inf
 it. While an owner's latest status is ``rejected`` with a reset time still ahead, no new task using that
 credential starts; it waits until the reset time + 1 minute.
 
-Only what is documented is read: which window the event is about, the unit of ``resetsAt`` and the scale of
-``utilization`` are not, so ``resetsAt`` is read as milliseconds above 10^12 and seconds otherwise (anything
-outside now - 1 day ... now + 8 days is dropped) and ``utilization`` is stored raw.
+Seen on a real run (claude 2.1.340): ``resetsAt`` is in seconds, ``rateLimitType`` names the window
+("five_hour", "seven_day"), and ``utilization`` (a 0-1 fraction) is not top-level but inside
+``unifiedWindows[rateLimitType]``. ``utilization`` is read from the top level when present, else from that
+window. ``resetsAt`` is still read as milliseconds above 10^12 and seconds otherwise (anything outside
+now - 1 day ... now + 8 days is dropped).
 
 No secret is ever stored: the owner is a user id or "org", the credential is identified only by its keyed
 fingerprint (``agent_env.credential_ref``, the same value tasks already store)."""
@@ -132,14 +134,19 @@ def cap_raw(info) -> dict:
 
 def reading(info, now: datetime | None = None) -> dict:
     """Our reading of one rate_limit_info: status (text, <= 32), resets_at (datetime | None), utilization
-    (raw float | None), raw (capped)."""
+    (0-1 fraction | None), raw (capped)."""
     info = info if isinstance(info, dict) else {}
     status = info.get("status")
     status = str(status)[:32] if status is not None else "unknown"
+    util = _number(info.get("utilization"))
+    if util is None:
+        windows = info.get("unifiedWindows")
+        win = windows.get(info.get("rateLimitType")) if isinstance(windows, dict) else None
+        util = _number(win.get("utilization")) if isinstance(win, dict) else None
     return {
         "status": status,
         "resets_at": normalise_resets_at(info.get("resetsAt"), now),
-        "utilization": _number(info.get("utilization")),
+        "utilization": util,
         "raw": cap_raw(info),
     }
 

@@ -978,15 +978,23 @@ when a helper kind averages over 40 steps per start, and the fresh-session tip a
 would save over the next 50 steps. Up to four tips show.
 
 **How far to trust the figures.** Token figures come from the per-message
-`usage` in Claude's stream (each message id counted once, with its last usage),
-and the running cost is an **estimate from a price table**
-(`backend/app/usage/prices.py`), replaced by the result's `total_cost_usd` when
-the step finishes. Neither has been checked against the real `claude` CLI yet:
-the tests and the end-to-end check use a mock, so **the first live run is the
-check**. Compare a finished step's panel and cost with what Claude reports
-before you rely on them. Whether the result's token totals include helper
-agents' tokens is **unverified**, so the so-far line's token sum may count them
-differently from the panel. When a stream carries no per-message usage, the
+`usage` in Claude's stream (each message id counted once), and the running cost
+is an **estimate from a price table** (`backend/app/usage/prices.py`), replaced
+by the result's `total_cost_usd` when the step finishes. One real run (claude
+2.1.340) showed:
+
+- Input, cache-write and cache-read sums match the result exactly.
+- Output does not. Each message's `usage` is its start figure, so output stays at
+  1 to 3 tokens while the step runs (one run counted 5; the result said 269).
+  Treat the live output figure as a floor. When the step ends, the output total
+  comes from the result. With helper agents the per-bucket output stays a floor
+  and only the total is exact.
+- Cache writes can be 1-hour writes, which cost 2x the input rate. The estimate
+  now prices them that way, and with that the estimate matched the real
+  `total_cost_usd` exactly on that run.
+
+Still unverified: whether the result's token totals include helper agents'
+tokens, so the so-far line's token sum may count them differently from the panel. When a stream carries no per-message usage, the
 step falls back to the result's totals.
 
 ---
@@ -1004,7 +1012,9 @@ reacts to it:
 
 To know:
 
-- Not run against the real `claude` CLI. The event's exact shape and when it is sent come from the documentation.
+- Checked on one real run (claude 2.1.340): the event is sent, `resetsAt` is in seconds, and `rateLimitType` names
+  the window. `utilization` is a 0-1 fraction and sits inside `unifiedWindows` for that window, not at the top.
+  The app reads it from there. What a run that hits the limit prints is still unchecked.
 - There is no live "% of your 5-hour window" between events: the headless stream does not give one reliably.
 - No automatic fallback to the org key.
 - The 3rd limit hit in a row stops the task ("Stopped — the Claude plan limit was reached three times in a row.").
@@ -1014,10 +1024,10 @@ To know:
 Owner checklist, on one real run with a subscription token (also item 2 of
 [Check on a real run](#check-on-a-real-run)):
 
-1. Does the run emit a `rate_limit_event` at all (a setup-token run may not)?
-2. Is `resetsAt` in seconds or milliseconds (the app guesses: above 10^12 means milliseconds)?
-3. What scale is `utilization` (0-1 or 0-100)? It is shown only under "Details".
-4. Which window does it describe (5-hour or 7-day)?
+1. Does the run emit a `rate_limit_event` at all? Yes, on the real run (a setup-token run may differ).
+2. Is `resetsAt` in seconds or milliseconds? Seconds (the app still accepts milliseconds above 10^12).
+3. What scale is `utilization`? A 0-1 fraction, per window inside `unifiedWindows`.
+4. Which window does it describe? `rateLimitType` ("five_hour" or "seven_day").
 5. What does a run that hits the limit print, and is it recognised (task pauses with the right time)?
 
 ---
@@ -2812,13 +2822,14 @@ screen tests can time out; `npx vitest run --testTimeout=30000` gives them room.
 been checked against the real `claude` CLI (or the real outside tool). Until they
 are, treat what they show as unconfirmed. Tick them off on your first live runs.
 
-1. **Token care:** the per-message token figures, the price-table estimate, and
-   whether the result's totals include helper agents' tokens. Compare a finished
-   step's panel and cost with what Claude reports.
+1. **Token care:** one real run showed input and cache sums exact, output only a
+   floor while running (the result's total replaces it), and 1-hour cache writes
+   priced at 2x input. Still open: whether the result's totals include helper
+   agents' tokens.
    ([Token care and questions](#token-care-and-questions))
-2. **Claude plan limits:** whether a run sends `rate_limit_event` at all, the unit of
-   `resetsAt`, the scale of `utilization`, which window it describes, and what a run
-   that hits the limit prints. ([Claude plan limits](#claude-plan-limits))
+2. **Claude plan limits:** one real run showed `rate_limit_event` is sent, `resetsAt`
+   is in seconds, `utilization` is 0-1 inside `unifiedWindows[rateLimitType]`. Still
+   open: what a run that hits the limit prints. ([Claude plan limits](#claude-plan-limits))
 3. **Ask about this run:** that the `--output-format json` result carries `result` and
    `total_cost_usd`, and that the disallowed tools are really off.
    ([Ask about this run](#ask-about-this-run))
@@ -2839,6 +2850,8 @@ are, treat what they show as unconfirmed. Tick them off on your first live runs.
    stopping the others. ([Steps side by side](#steps-side-by-side))
 10. **Code map:** the default build command
     (`npx -y codebase-memory-mcp@0.12.1 cli index_repository`) against the real tool.
+    A real run showed npm 10.9.4 refuses the same path as both its user and global
+    config, so each now gets its own empty file.
     ([Code map](#code-map))
 11. **Connected tools:** real stdio tools starting from their private folder; if one
     stops working, turn on **Start in the project folder**.

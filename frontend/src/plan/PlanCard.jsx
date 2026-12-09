@@ -4,7 +4,7 @@ import { api } from '../api'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 import { when } from '../time'
-import { localWhen, STATUS_WORDS, startsAgainText } from './plan'
+import { localWhen, STATUS_WORDS, startsAgainText, usedText } from './plan'
 
 dayjs.extend(relativeTime)
 
@@ -41,7 +41,7 @@ export default function PlanCard() {
               label: 'Details',
               children: (
                 <div style={{ fontSize: 12 }}>
-                  <div>Utilization: {st.utilization ?? 'not reported'}</div>
+                  <div>This window: {usedText(st.utilization)}</div>
                   <pre style={{ whiteSpace: 'pre-wrap' }}>{typeof st.raw === 'string' ? st.raw : JSON.stringify(st.raw, null, 2)}</pre>
                 </div>
               ),

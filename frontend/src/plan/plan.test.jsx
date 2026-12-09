@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flush, render } from '../home/testRender'
 import dayjs from 'dayjs'
-import { bannerText, eventLine, pausedText, localWhen, stepWaitText, userTag } from './plan'
+import { bannerText, eventLine, pausedText, localWhen, stepWaitText, usedText, userTag } from './plan'
 
 vi.mock('../api', () => ({ api: { planStatus: vi.fn(), planStatusAll: vi.fn() } }))
 import { api } from '../api'
@@ -10,6 +10,16 @@ import PlanCard from './PlanCard'
 
 const now = dayjs('2026-11-25T10:00:00')
 const at = (s) => dayjs(s).toISOString()
+
+describe('usedText', () => {
+  it('shows the 0-1 fraction Claude reports as a percent of the window', () => {
+    expect(usedText(0.4)).toBe('40 % used')
+    expect(usedText(0.973)).toBe('97 % used')
+    expect(usedText(0)).toBe('0 % used')
+    expect(usedText(null)).toBe('not reported')
+    expect(usedText(undefined)).toBe('not reported')
+  })
+})
 
 describe('plan texts', () => {
   it('local time, date only when not today', () => {

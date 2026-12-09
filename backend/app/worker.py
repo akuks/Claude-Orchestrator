@@ -2040,6 +2040,8 @@ class WorkerManager:
             result["is_error"] = bool(obj.get("is_error"))
             result["api_error_status"] = obj.get("api_error_status")
             usage = obj.get("usage") or {}
+            if ctx.get("usage") is not None:
+                ctx["usage"].on_result(usage)  # the result's output total is authoritative
             # Count cache reads/creations as input so totals reflect real usage.
             result["input_tokens"] = (
                 (usage.get("input_tokens") or 0)
