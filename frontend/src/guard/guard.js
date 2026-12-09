@@ -14,6 +14,8 @@ export const RULE_NAMES = {
   'git-clean-fdx': 'Delete untracked files',
   'git-stash-drop': 'Drop git stash',
   'secret-files': 'Secret files',
+  'secret-read': 'Read a secret file',
+  'send-data': 'Send data to an unknown host',
   'chmod-wide': 'Wide file permissions',
   'pipe-to-shell': 'Run a script from the internet',
   'git-internals': 'Git config or hooks',

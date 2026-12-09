@@ -67,6 +67,11 @@ Policy (a dict, as written by the worker into ``policy.json``)::
                                            #   built-ins switched off by an admin: only
                                            #   ids in DISABLEABLE count, and never a hard
                                            #   hit (rm -rf ~ stays denied)
+      "allowed_hosts": ["*.github.com"],   #   send-data: hosts (fnmatch, case-insensitive)
+                                           #   a curl/wget/httpie/nc command may send a
+                                           #   body to; localhost, 127.0.0.1, ::1, 0.0.0.0
+                                           #   always ok; not a list / a non-text entry:
+                                           #   ignored
       "quarantine": false,                 #   true: guest-quarantine holds the repo's
                                            #   install/build/test/run commands (also with
                                            #   the guard off); missing/null/false is off,
@@ -229,7 +234,8 @@ HARD (never approvable):
 
 Tools (Ruling R17, fail closed by name): ``Bash`` and ``Monitor``
 (``tool_input.command``) get the Bash rules; Edit/Write/NotebookEdit/MultiEdit
-the file rules; ``mcp__*`` the MCP policy; the read-only/meta tools in
+the file rules; ``mcp__*`` the MCP policy; Read/NotebookRead/Grep/Glob are
+checked for secret-read and otherwise allowed; the read-only/meta tools in
 ``SAFE_TOOLS`` are allowed; ANY other tool is ``unknown-tool`` (confirmable,
 always on), so a new shell-capable tool fails closed without blocking work.
 
@@ -242,7 +248,14 @@ assign it), ``/private/var/folders/<a>/<b>/T`` - never a root itself, nor
 ``/private/var/folders``, ``<a>`` or ``<a>/<b>`` (caches), nor a root that is
 or holds home or the project, nor over ssh), ``git-force-push-main``, ``git-reset-hard``,
 ``git-clean-fdx``, ``git-stash-drop``, ``secret-files``, ``chmod-wide``,
-``pipe-to-shell``, ``git-internals`` (writes to ``.git/config``,
+``secret-read`` (Read/NotebookRead of a secret file, Grep/Glob whose ``path`` is
+one or a ``.ssh`` folder, a Bash reader - cat, head, grep, sed, jq, tar, source,
+``< .env``, a cp/scp/rsync source, a curl/wget/httpie upload - naming one; a
+name built from a variable is unknown and free; ``.env.example`` and ``.pub``
+keys are free), ``send-data`` (a curl/wget/httpie body or upload, or any
+nc/ncat/netcat/socat/telnet connection, to a host that is not local or in
+``allowed_hosts``; a host read from a variable counts as not allowed; a plain
+GET never fires), ``pipe-to-shell``, ``git-internals`` (writes to ``.git/config``,
 ``.git/hooks``, ``.git/info/attributes``, ``.gitmodules`` with an
 ``update = !cmd`` key), ``agent-config`` (Rulings R6/R7/R20: writes to a
 ``.claude/settings*.json``, ``.claude/hooks/**``, ``.claude/agents/**``,
@@ -482,6 +495,8 @@ RULES = {
     "guest-quarantine": (
         "this runs code from a repo you are reviewing (install, build, test or run), and that code can do "
         "anything your user account can", None),
+    "secret-read": ("this reads a secrets or key file (.env, keys, credentials, ~/.ssh)", None),
+    "send-data": ("this sends data to a host outside the allowed list (an upload or a form post)", None),
     # the real reason names the root: "this changes <path>, which is read-only (<reason>)" (_Ctx.readonly_hit)
     "readonly-source": (None, "this changes a read-only source"),
 }
@@ -490,7 +505,8 @@ _ALWAYS_ON = frozenset({"self-protect", "unparseable", "mcp-block", "mcp-require
 # Built-ins an admin may switch off (policy "disabled_rules"); only their confirmable part - a hard hit
 # (rm -rf ~, rm -rf /) always stays. Anything else in disabled_rules is ignored.
 DISABLEABLE = frozenset({"rm-rf-outside", "git-force-push-main", "git-reset-hard", "git-clean-fdx",
-                         "git-stash-drop", "secret-files", "chmod-wide", "pipe-to-shell", "sql-destroy", "db-write"})
+                         "git-stash-drop", "secret-files", "chmod-wide", "pipe-to-shell", "sql-destroy", "db-write",
+                         "secret-read", "send-data"})
 ERROR_REASON = "co-guard error \u2014 action blocked for safety"  # co_hook.ERROR_REASON
 _BUDGET_MAX_MS = 1000  # the hook must answer well inside its own timeout
 _WORD_TEXTS_MAX = 4096  # distinct argv texts kept per call for custom rules
@@ -500,8 +516,10 @@ _BASH_TOOLS = frozenset({"Bash", "Monitor"})  # tool_input.command is a Bash com
 _UNSUPPORTED_SHELLS = frozenset({"PowerShell"})
 _FILE_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 # Read-only or meta tools (names checked against the CLI 2.1.329 binary): always allowed.
+# Read, NotebookRead, Grep and Glob are not here: _read_tool looks at the file they open (secret-read).
+_READ_TOOLS = frozenset({"Read", "NotebookRead", "Grep", "Glob"})
 SAFE_TOOLS = frozenset({
-    "Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "TodoWrite", "Task", "Agent",
+    "LS", "WebFetch", "WebSearch", "TodoWrite", "Task", "Agent",
     "BashOutput", "KillShell", "KillBash", "ExitPlanMode", "EnterPlanMode", "ListMcpResourcesTool",
     "ReadMcpResourceTool", "SlashCommand", "Skill", "AskUserQuestion", "TaskCreate", "TaskGet", "TaskList",
     "TaskUpdate", "TaskStop", "TaskOutput", "ToolSearch", "LSP", "Cd", "SendMessage", "SendUserMessage",
@@ -972,6 +990,9 @@ class _Ctx:
             self.policy_errors.append("disabled_rules")
             disabled = []
         self.disabled = DISABLEABLE.intersection(disabled)
+        hosts = policy.get("allowed_hosts")  # send-data: not a list, or a non-text entry, is ignored
+        self.allowed_hosts = [h.strip().lower() for h in hosts if isinstance(h, str) and h.strip()] \
+            if isinstance(hosts, list) else []
         try:
             self.custom = _cu.policy_rules(policy.get("custom_rules", []))
         except ValueError:
@@ -1076,6 +1097,13 @@ class _Ctx:
         if not hard and rule_id in self.disabled:  # an admin switched it off (never its hard part)
             return
         self.hits.append(_make_hit(rule_id, hard, summary))
+
+    def host_allowed(self, word):
+        """send-data: the URL/host word is local or in the policy's ``allowed_hosts`` (unreadable: not allowed)."""
+        if "$" in word or "`" in word:
+            return False
+        host = _url_host(word)
+        return bool(host) and (host in _LOCAL_HOSTS or any(fnmatch.fnmatchcase(host, p) for p in self.allowed_hosts))
 
     def readonly_root(self, path, as_ancestor=False, follow=True):
         """(path as given, reason) of the readonly root ``path`` is (inside),
@@ -2605,6 +2633,311 @@ def _copy_parts(name, args, dargs):
     return dest, (None if no_tdir else (len(srcs) > 1 or dest[0].endswith("/"))), srcs, flags
 
 
+# ---------------------------------------------------------------------------
+# secret-read and send-data (docs/research/spec-secret-read-and-send-data.md)
+# ---------------------------------------------------------------------------
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"})
+_SECRET_READERS = frozenset(
+    "cat tac less more head tail bat nl od xxd hexdump strings base64 base32 grep egrep fgrep rg ag sed awk cut "
+    "sort uniq diff cmp wc jq yq openssl gpg tar zip 7z source .".split())
+# readers whose first operand is a pattern/script/filter (not a file) unless -e/-f gave it; value = option letters
+# whose value is the next word
+_PATTERN_READERS = {"grep": "ABCmdD", "egrep": "ABCmdD", "fgrep": "ABCmdD", "rg": "ABCmgtTjMrE", "ag": "ABCmGg",
+                    "sed": "", "awk": "Fv", "jq": "", "yq": ""}
+_PATTERN_FILE_OPT = frozenset({"grep", "egrep", "fgrep", "rg", "sed", "awk", "jq", "yq"})
+_PATTERN_EXPR_OPT = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "sed"})
+_READER_LONG_VALUE = frozenset({
+    "--max-count", "--after-context", "--before-context", "--context", "--include", "--exclude", "--exclude-dir",
+    "--glob", "--type", "--type-not", "--label", "--regexp", "--threads", "--max-columns", "--replace"})
+_ARCHIVE_EXT = (".tar", ".tgz", ".gz", ".bz2", ".xz", ".zip", ".zst", ".7z")
+_CURL_LONG_VALUE = frozenset({
+    "--header", "--user", "--user-agent", "--referer", "--cookie", "--cookie-jar", "--output", "--output-dir",
+    "--proxy", "--proxy-user", "--max-time", "--connect-timeout", "--retry", "--retry-delay", "--retry-max-time",
+    "--cacert", "--capath", "--cert", "--key", "--write-out", "--range", "--resolve", "--connect-to", "--interface",
+    "--limit-rate", "--max-filesize", "--max-redirs", "--time-cond", "--config", "--dns-servers", "--proxy-header",
+    "--oauth2-bearer", "--aws-sigv4", "--pinnedpubkey", "--cert-type", "--key-type", "--pass", "--noproxy",
+    "--unix-socket", "--abstract-unix-socket", "--expect100-timeout", "--speed-limit", "--speed-time", "--stderr",
+    "--trace", "--trace-ascii", "--variable", "--parallel-max", "--etag-save", "--etag-compare", "--hsts",
+    "--alt-svc", "--create-file-mode", "--login-options", "--mail-from", "--mail-rcpt", "--ftp-port", "--quote",
+    "--telnet-option", "--tls-max", "--ciphers", "--curves", "--engine", "--local-port", "--proto",
+    "--proto-default", "--proto-redir", "--service-name", "--socks5", "--doh-url", "--keepalive-time",
+    "--continue-at"})
+_CURL_DATA_LONG = frozenset({"--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json"})
+_HTTPIE_VALUE = frozenset({"-a", "--auth", "-A", "--auth-type", "-o", "--output", "-p", "--print", "-s", "--style",
+                           "--session", "--session-read-only", "--proxy", "--verify", "--ssl", "--cert", "--cert-key",
+                           "--timeout", "--max-redirects", "--pretty", "--ciphers", "--default-scheme"})
+_HTTPIE_ITEM = re.compile(r"[^=:@]*(==@|==|:=@|:=|=@|=|@|:)")
+_NC_VALUE = frozenset("psSwiIqxXPTmWDOc")
+_SOCAT_NET = re.compile(r"(?i)(?:TCP[46]?|UDP[46]?|OPENSSL|SSL|TCP[46]?-CONNECT|UDP[46]?-SENDTO|SCTP[46]?|"
+                        r"SOCKS[45]A?|PROXY)[:,]([^:,]+)")
+
+
+def _is_secret_read(path):
+    """is_secret_name for a read: a ``.pub`` public key is not a secret (is_secret_name still holds it for writes)."""
+    return is_secret_name(path) and not str(path).lower().endswith(".pub")
+
+
+def _url_host(word):
+    """The host of a URL word (scheme://[user@]host[:port]/...; or bare host/path, host:port), lower-cased."""
+    w = re.sub(r"^[A-Za-z][A-Za-z0-9+.\-]*://", "", word.strip())
+    w = re.split(r"[/?#]", w, maxsplit=1)[0]
+    w = w.rsplit("@", 1)[-1]
+    if w.startswith("["):
+        end = w.find("]")
+        return w[:end + 1].lower() if end > 0 else ""
+    if w.count(":") == 1:
+        w = w.split(":", 1)[0]
+    return w.lower()
+
+
+def _at_file(opt, val):
+    """The file a curl data/upload option value names (``@f``, ``k=@f``, ``k@f``), or None."""
+    if opt in ("-d", "--data", "--data-ascii", "--data-binary", "--json"):
+        f = val[1:] if val.startswith("@") else None
+    elif opt == "--data-urlencode":
+        m = re.match(r"[^=@]*@(.*)$", val)
+        f = m.group(1) if m else None
+    elif opt in ("-F", "--form"):
+        m = re.search(r"=[@<]([^;]*)", val)
+        f = m.group(1) if m else None
+    elif opt in ("-T", "--upload-file"):
+        f = val
+    else:
+        f = None
+    return f if f and f != "-" else None
+
+
+def _curl_parts(args, dargs):
+    """(sends, files [(word, dyn)], urls [(word, dyn)]) of one curl command."""
+    sends, get, files, urls, i = False, False, [], [], 0
+    while i < len(args):
+        a, d = args[i], dargs[i]
+        i += 1
+        if a == "--":
+            urls += list(zip(args[i:], dargs[i:]))
+            break
+        if a.startswith("--"):
+            key, eq, val = a.partition("=")
+            if key in ("--get",):
+                get = True
+                continue
+            takes = key in _CURL_LONG_VALUE or key in _CURL_DATA_LONG or key in (
+                "--form", "--form-string", "--upload-file", "--request", "--url")
+            if takes and not eq and i < len(args):
+                val, d = args[i], dargs[i]
+                i += 1
+            if not takes:
+                continue
+            if key in _CURL_DATA_LONG:
+                sends = sends or True
+                if key != "--data-raw":
+                    f = _at_file(key, val)
+                    if f:
+                        files.append((f, d))
+            elif key in ("--form", "--form-string", "--upload-file"):
+                sends = True
+                f = _at_file(key, val)
+                if f:
+                    files.append((f, d))
+            elif key == "--request":
+                sends = sends or val.upper() in ("POST", "PUT", "PATCH")
+            elif key == "--url":
+                urls.append((val, d))
+            continue
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], start=1):
+                if ch == "G":
+                    get = True
+                if ch in _CURL_VALUE:
+                    val, vd = a[k + 1:], d
+                    if not val and i < len(args):
+                        val, vd = args[i], dargs[i]
+                        i += 1
+                    if ch in "dFT":
+                        sends = True
+                        f = _at_file("-" + ch, val)
+                        if f:
+                            files.append((f, vd))
+                    elif ch == "X":
+                        sends = sends or val.upper() in ("POST", "PUT", "PATCH")
+                    break
+            continue
+        urls.append((a, d))
+    if get:  # -G turns -d into query text: only an upload or a form still sends
+        sends = any(a in ("-T", "--upload-file", "-F", "--form") or a.startswith(("-F", "-T", "--form", "--upload"))
+                    for a in args)
+    return sends, files, urls
+
+
+def _wget_parts(args, dargs):
+    sends, files, urls, i = False, [], [], 0
+    while i < len(args):
+        a, d = args[i], dargs[i]
+        i += 1
+        if a.startswith("--"):
+            key, eq, val = a.partition("=")
+            if key in ("--post-data", "--post-file", "--body-data", "--body-file", "--method", "--input-file",
+                       "--output-document", "--directory-prefix", "--header", "--user", "--password",
+                       "--user-agent", "--referer", "--execute"):
+                if not eq and i < len(args):
+                    val, d = args[i], dargs[i]
+                    i += 1
+                if key in ("--post-data", "--body-data"):
+                    sends = True
+                elif key in ("--post-file", "--body-file"):
+                    sends = True
+                    files.append((val, d))
+                elif key == "--method":
+                    sends = sends or val.upper() in ("POST", "PUT", "PATCH")
+            continue
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], start=1):
+                if ch in _WGET_VALUE:
+                    if not a[k + 1:] and i < len(args):
+                        i += 1
+                    break
+            continue
+        urls.append((a, d))
+    return sends, files, urls
+
+
+def _httpie_parts(args, dargs, has_stdin):
+    """(sends, files, urls) of http/https/xh/xhs: a body item, --form, a POST/PUT/PATCH word, or stdin."""
+    sends, files, pos, i = has_stdin, [], [], 0
+    while i < len(args):
+        a, d = args[i], dargs[i]
+        i += 1
+        if a.startswith("--"):
+            key = a.partition("=")[0]
+            if key in ("--form", "--multipart"):
+                sends = True
+            elif key in _HTTPIE_VALUE and "=" not in a:
+                i += 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            if "f" in a[1:] and not any(c in a[1:] for c in "aAopsb"):
+                sends = True
+            elif a[1:2] in "aAops" and len(a) == 2:
+                i += 1
+            continue
+        pos.append((a, d))
+    method = None
+    if pos and re.fullmatch(r"[A-Z]+", pos[0][0]):
+        method = pos.pop(0)[0]
+        sends = sends or method in ("POST", "PUT", "PATCH")
+    urls = pos[:1]
+    for a, d in pos[1:]:
+        m = _HTTPIE_ITEM.match(a)
+        if not m or d:
+            sends = sends or bool(d)
+            continue
+        sep = m.group(1)
+        if sep in ("=", ":=", "=@", ":=@", "@"):
+            sends = True
+        if sep.endswith("@"):
+            files.append((a[m.end():], d))
+    return sends, files, urls
+
+
+def _raw_hosts(name, args, dargs):
+    """[(host word, dyn)] a raw-socket tool connects to (nc, ncat, netcat, socat, telnet)."""
+    if name == "socat":
+        out = []
+        for a, d in zip(args, dargs):
+            if a.startswith("-"):
+                continue
+            m = _SOCAT_NET.match(a)
+            if m and not re.search(r"(?i)LISTEN", a.split(":", 1)[0]):
+                out.append((m.group(1), d))
+        return out
+    pos, i, listen = [], 0, False
+    while i < len(args):
+        a, d = args[i], dargs[i]
+        i += 1
+        if a.startswith("--"):
+            listen = listen or a == "--listen"
+            continue
+        if a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], start=1):
+                if ch == "l" and name != "telnet":
+                    listen = True
+                if name != "telnet" and ch in _NC_VALUE:
+                    if not a[k + 1:]:
+                        i += 1
+                    break
+            continue
+        pos.append((a, d))
+    return [] if listen or not pos else pos[:1]
+
+
+def _reader_files(name, args, dargs):
+    """[(word, dyn)] file operands a reader command opens (patterns, scripts and output files left out)."""
+    pat = name in _PATTERN_READERS
+    vals = _PATTERN_READERS.get(name, "")
+    out, i, have_pat, end = [], 0, False, False
+    while i < len(args):
+        a, d = args[i], dargs[i]
+        i += 1
+        if end or a == "-" or not a.startswith("-"):
+            if a == "-" and not end:
+                continue
+            if pat and not have_pat:
+                have_pat = True
+            else:
+                out.append((a, d))
+            continue
+        if a == "--":
+            end = True
+            continue
+        if a in ("-out", "-output", "-keyout", "-o") and name in ("openssl", "gpg", "sort"):
+            i += 1
+            continue
+        if a.startswith("--"):
+            key, eq, val = a.partition("=")
+            if key in ("--output", "--out"):
+                i += 0 if eq else 1
+            elif key == "--regexp":
+                have_pat = True
+                i += 0 if eq else 1
+            elif key == "--file":
+                if not eq and i < len(args):
+                    val, d = args[i], dargs[i]
+                    i += 1
+                have_pat = True
+                out.append((val, d))
+            elif key in _READER_LONG_VALUE:
+                i += 0 if eq else 1
+            elif eq and val and not pat:
+                out.append((val, d))
+            continue
+        for k, ch in enumerate(a[1:], start=1):
+            rest = a[k + 1:]
+            if ch == "e" and name in _PATTERN_EXPR_OPT:
+                have_pat = True
+                i += 0 if rest else 1
+                break
+            if ch == "f" and name in _PATTERN_FILE_OPT:
+                have_pat = True
+                if rest:
+                    out.append((rest, d))
+                elif i < len(args):
+                    out.append((args[i], dargs[i]))
+                    i += 1
+                break
+            if ch in vals:
+                i += 0 if rest else 1
+                break
+    if name == "zip" and out:
+        out = out[1:]  # the archive it writes
+    elif name == "7z" and len(out) > 1:
+        out = out[2:]  # the command letter and the archive
+    elif name == "tar" and (args[:1] and re.match(r"-?[A-Za-z]*c", args[0]) or "--create" in args):
+        k = next((n for n, (w, _d) in enumerate(out) if w.lower().endswith(_ARCHIVE_EXT)), None)
+        if k is not None:
+            out.pop(k)
+    return out
+
+
 class _Bash:
     def __init__(self, ctx, raw):
         self.ctx = ctx
@@ -3101,6 +3434,48 @@ class _Bash:
                 self.check_write(a, d, "fetch", cwd, _FETCHED)
         self.direct_writes(name, args, dargs, cwd)
 
+    def secret_read(self, st, name, args, dargs, cwd):
+        """secret-read: a reader, a copy source, an input redirect or a curl/wget/httpie upload names a secret file."""
+        words = [(t, False) for op, t in st.redirects
+                 if op == "<" and not t.startswith("<(") and "$" not in t and "`" not in t]
+        if name in _SECRET_READERS:
+            words += _reader_files(name, args, dargs)
+        elif name in ("cp", "scp", "rsync"):
+            words += _copy_parts(name, args, dargs)[2]
+        elif name == "curl":
+            words += _curl_parts(args, dargs)[1]
+        elif name == "wget":
+            words += _wget_parts(args, dargs)[1]
+        elif name in ("http", "https", "xh", "xhs"):
+            words += _httpie_parts(args, dargs, False)[1]
+        for w, d in words:
+            if d or not w:
+                continue
+            p = self.ctx.path(w, cwd, d)
+            if _is_secret_read(w) or (p and _is_secret_read(p)):
+                self.ctx.hit("secret-read", False, self.raw)
+                return
+
+    def send_data(self, st, name, args, dargs):
+        """send-data: a body, an upload or a raw socket aimed at a host that is not allowed."""
+        if name == "curl":
+            sends, _f, urls = _curl_parts(args, dargs)
+        elif name == "wget":
+            sends, _f, urls = _wget_parts(args, dargs)
+        elif name in ("http", "https", "xh", "xhs"):
+            sends, _f, urls = _httpie_parts(args, dargs, any(op == "<" for op, _t in st.redirects))
+        elif name in ("nc", "ncat", "netcat", "socat", "telnet"):
+            urls = _raw_hosts(name, args, dargs)
+            sends = True
+        else:
+            return
+        # the orchestrator's own API ($CO_API_BASE, the notes command co-guard hands every agent) is allowed
+        # unless the same command line sets that variable
+        own = re.compile(r"\$\{?CO_API_BASE\}?(?:/|$)")
+        if sends and any(not (self.ctx.host_allowed(w) or (own.match(w) and "CO_API_BASE" not in self.raw.replace(
+                "$CO_API_BASE", "").replace("${CO_API_BASE}", ""))) for w, _d in urls):
+            self.ctx.hit("send-data", False, self.raw)
+
     def pip_local(self, args, dargs, cwd):
         """``pip install DIR`` (not editable) builds that folder in place: a
         confirmable uncertain-command when it is in a root."""
@@ -3447,6 +3822,10 @@ class _Bash:
 
         # database rules (sql-destroy, db-write)
         self.db_check(st, argv, name, args, pipeline, cwd)
+
+        # secret-read, send-data
+        self.secret_read(st, name, args, dargs, cwd)
+        self.send_data(st, name, args, dargs)
 
         # guest-quarantine: the reviewed repo's install/build/test/run commands (every stage)
         lookup = bool(st.argv[:1]) and _sh.command_name(st.argv[0]) == "command" and any(
@@ -4311,6 +4690,23 @@ def _file_tool(ctx, tool_name, tool_input, cwd):
             ctx.hit("git-internals", False, raw)
 
 
+def _read_tool(ctx, tool_name, tool_input, cwd):
+    """secret-read: Read/NotebookRead of a secret file; Grep/Glob whose ``path`` is one (or a .ssh folder)."""
+    if tool_name in ("Read", "NotebookRead"):
+        raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    else:
+        raw = tool_input.get("path") or ""
+    raw = str(raw)
+    if not raw:
+        return
+    p = ctx.path(raw, cwd or ctx.project, False)
+    forms = [raw] + ([p] if p else [])
+    ssh_dir = tool_name in ("Grep", "Glob") and any(
+        [x for x in re.split(r"[\\/]", f) if x][-1:] == [".ssh"] for f in forms)
+    if ssh_dir or any(_is_secret_read(f) for f in forms):
+        ctx.hit("secret-read", False, raw)
+
+
 def _rule_texts(ctx, tool_name, tool_input, cwd):
     """What custom rules match (Ruling P12; a rule hits when ANY text matches):
     Bash/Monitor - the command with backslash-newlines removed and whitespace
@@ -4392,6 +4788,8 @@ def evaluate(tool_name, tool_input, policy, cwd):
         ctx.hit("unsupported-shell", True, f"{tool_name}: {_short(str(tool_input.get('command', '')))}")
     elif tool_name in _FILE_TOOLS:
         _file_tool(ctx, tool_name, tool_input, start)
+    elif tool_name in _READ_TOOLS:
+        _read_tool(ctx, tool_name, tool_input, start)
     elif tool_name in SAFE_TOOLS:
         pass
     elif tool_name.strip().lower().startswith("mcp__"):

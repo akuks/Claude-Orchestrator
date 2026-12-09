@@ -1,6 +1,9 @@
+import json
 from pathlib import Path
+from typing import Annotated
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -135,12 +138,29 @@ class Settings(BaseSettings):
     ask_timeout_seconds: int = 90
     ask_concurrency: int = 3
     ask_hourly_limit: int = 30
+    # co-guard send-data: hosts a command may send data to without asking (fnmatch patterns; localhost is always ok)
+    # CO_GUARD_ALLOWED_HOSTS: a comma list ("a.example,*.b.example") or a JSON list
+    guard_allowed_hosts: Annotated[list[str], NoDecode] = []
     cors_origins: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:5200",  # start.sh UI (Vite proxy keeps the browser Origin)
         "http://127.0.0.1:5200",
     ]
+
+    @field_validator("guard_allowed_hosts", mode="before")
+    @classmethod
+    def _hosts_list(cls, v):
+        if isinstance(v, str):
+            t = v.strip()
+            if t.startswith("["):
+                try:
+                    v = json.loads(t)
+                except ValueError:
+                    v = [t]
+            else:
+                v = [h for h in (x.strip() for x in t.split(",")) if h]
+        return v
 
 
 # The folder made inside CO_TOOL_RUN_DIR for the tools' per-task start folders:
