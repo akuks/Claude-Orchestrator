@@ -238,3 +238,53 @@ def test_reread_per_step_and_helper_starts():
     assert "quiet" not in snap["helpers"]
     assert UsageTracker().snapshot()["main"]["reread_per_step"] == 0
     json.dumps(snap)
+
+
+# ---- real CLI findings (2.1.340) ---------------------------------------------------------------------------
+
+def _real():
+    p = __import__("pathlib").Path(__file__).parent / "fixtures" / "real_cli" / "usage.json"
+    return json.loads(p.read_text())
+
+
+def test_1h_cache_writes_priced_at_twice_input_rate():
+    # the real run: haiku-5-5, all writes 1h -> exactly the real total_cost_usd
+    assert prices.estimate("claude-haiku-5-5", 4, 269, 19514, 43166, cache_write_1h=19514) == pytest.approx(0.00446936)
+    # without the breakdown the 5-minute rate applies
+    assert prices.estimate("claude-haiku-5-5", 0, 0, 1_000_000, 0) == pytest.approx(0.125)
+    assert prices.estimate("claude-haiku-5-5", 0, 0, 1_000_000, 0, cache_write_1h=400_000) == pytest.approx(0.2 * 0.4 + 0.125 * 0.6)
+
+
+def test_tracker_keeps_1h_writes_for_the_estimate():
+    r = _real()
+    t = UsageTracker()
+    t.on_assistant(_asst("m1", r["assistant_1"], model="claude-haiku-5-5"))
+    assert t.est_cost_usd == pytest.approx((2 * 0.10 + 19168 * 0.20 + 11999 * 0.01 + 3 * 0.5) / 1e6)
+    t2 = UsageTracker()  # no breakdown: 5-minute rate
+    u = {k: v for k, v in r["assistant_1"].items() if k != "cache_creation"}
+    t2.on_assistant(_asst("m1", u, model="claude-haiku-5-5"))
+    assert t2.est_cost_usd == pytest.approx((2 * 0.10 + 19168 * 0.125 + 11999 * 0.01 + 3 * 0.5) / 1e6)
+
+
+def test_result_output_replaces_the_message_start_figure():
+    r = _real()
+    t = UsageTracker()
+    t.on_assistant(_asst("m1", r["assistant_1"], model="claude-haiku-5-5"))
+    t.on_assistant(_asst("m2", r["assistant_2"], model="claude-haiku-5-5"))
+    snap = t.snapshot()
+    assert snap["main"]["output"] == 5 and snap["output_exact"] is False  # message-start figure, not exact
+    t.on_result(r["result"])
+    snap = t.snapshot()
+    assert snap["output_exact"] is True and snap["output_total"] == 269
+    assert snap["main"]["output"] == 269 and snap["models"]["claude-haiku-5-5"]["output"] == 269
+    assert snap["main"]["input"] == 4 and snap["main"]["cache_write"] == 19514
+
+
+def test_result_output_with_helpers_corrects_only_the_total():
+    t = UsageTracker()
+    t.on_tool_use_main("tu1", "Agent", {"subagent_type": "x"})
+    t.on_assistant(_asst("m1", _u(1, 0, 0, 1)))
+    t.on_assistant(_asst("m2", _u(1, 0, 0, 2), parent="tu1"))
+    t.on_result({"output_tokens": 50})
+    snap = t.snapshot()
+    assert snap["output_total"] == 50 and snap["main"]["output"] == 1 and snap["helpers"]["x"]["output"] == 2

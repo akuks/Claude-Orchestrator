@@ -204,7 +204,7 @@ def test_neutral_folder_and_npm_config_off(mock, tmp_path, monkeypatch):
     env = seen["env"]
     assert os.path.samefile(seen["cwd"], indexer.run_dir(pid))
     assert sorted(os.listdir(seen["cwd"])) == [".npmrc", "node_modules", "uv.toml"]  # inert markers only
-    assert env["npm_config_userconfig"] == "/dev/null" and env["npm_config_globalconfig"] == "/dev/null"
+    assert env["npm_config_userconfig"] != env["npm_config_globalconfig"]
     assert env["NPM_CONFIG_UPDATE_NOTIFIER"] == "false"
     assert env["npm_config_fund"] == "false" and env["npm_config_audit"] == "false"
     assert "INIT_CWD" not in env and "PWD" not in env
@@ -596,3 +596,11 @@ def test_no_commit_folder_refreshes_once_a_day(mock, tmp_path):
         assert runs.read_text().count("x") == 4 and (await _row(pid)).sha is not None
 
     asyncio.run(go())
+
+
+def test_npm_user_and_global_config_are_two_different_empty_files(mock, tmp_path):
+    env = indexer.index_env(None)
+    u, g = env["npm_config_userconfig"], env["npm_config_globalconfig"]
+    assert u != g and u != "/dev/null" and g != "/dev/null"
+    assert os.path.isfile(u) and os.path.isfile(g)
+    assert os.path.getsize(u) == 0 and os.path.getsize(g) == 0

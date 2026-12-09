@@ -1,0 +1,4 @@
+{"assistant_1": {"input_tokens":2,"cache_creation_input_tokens":19168,"cache_read_input_tokens":11999,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":19168},"output_tokens":3},
+ "assistant_2": {"input_tokens":2,"cache_creation_input_tokens":346,"cache_read_input_tokens":31167,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":346},"output_tokens":2},
+ "result": {"input_tokens":4,"cache_creation_input_tokens":19514,"cache_read_input_tokens":43166,"output_tokens":269,"output_tokens_details":{"thinking_tokens":173},"cache_creation":{"ephemeral_1h_input_tokens":19514,"ephemeral_5m_input_tokens":0}},
+ "total_cost_usd": 0.00446936}

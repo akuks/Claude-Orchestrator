@@ -221,3 +221,18 @@ def test_record_keeps_one_row_per_owner_latest_wins(client):
     rows = asyncio.run(go())
     assert len(rows) == 1 and rows[0].status == "allowed_warning" and rows[0].task_id == "t2"
     assert rows[0].utilization == 0.9
+
+
+def test_reading_takes_utilization_from_the_window_when_top_level_is_missing():
+    import json
+    from pathlib import Path
+
+    info = json.loads((Path(__file__).parent / "fixtures" / "real_cli" / "rate_limit_event.json").read_text())
+    r = pl.reading(info, datetime.fromtimestamp(1796814600 - 3600, tz=timezone.utc))
+    assert r["utilization"] == 0.4
+    assert r["resets_at"] == datetime.fromtimestamp(1796814600, tz=timezone.utc)
+    info["rateLimitType"] = "seven_day"
+    assert pl.reading(info, NOW)["utilization"] == 0.15
+    info["utilization"] = 0.9  # a top-level value wins
+    assert pl.reading(info, NOW)["utilization"] == 0.9
+    assert pl.reading({"status": "allowed", "rateLimitType": "five_hour", "unifiedWindows": {}}, NOW)["utilization"] is None
