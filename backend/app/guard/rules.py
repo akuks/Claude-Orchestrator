@@ -3469,7 +3469,11 @@ class _Bash:
             sends = True
         else:
             return
-        if sends and any(not self.ctx.host_allowed(w) for w, _d in urls):
+        # the orchestrator's own API ($CO_API_BASE, the notes command co-guard hands every agent) is allowed
+        # unless the same command line sets that variable
+        own = re.compile(r"\$\{?CO_API_BASE\}?(?:/|$)")
+        if sends and any(not (self.ctx.host_allowed(w) or (own.match(w) and "CO_API_BASE" not in self.raw.replace(
+                "$CO_API_BASE", "").replace("${CO_API_BASE}", ""))) for w, _d in urls):
             self.ctx.hit("send-data", False, self.raw)
 
     def pip_local(self, args, dargs, cwd):
