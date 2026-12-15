@@ -191,5 +191,7 @@ def test_decision_notes_still_shown_with_brief(plugin, tmp_path, stub):  # noqa:
     d = [{"n": 15, "kind": "rule", "title": "Typed", "why": "", "see": "", "touches": ["src/**"],
           "decided_at": "2026-11-20"}]
     r = Run(plugin, tmp_path, stub.base, brief=BRIEF, decisions=d, decisions_index="x")
+    asked = r(edit(r, "src/a.py"))  # the first edit under a decision is asked about once
+    assert decision(asked) == "deny" and "Typed" in json.dumps(asked)
     out = r(edit(r, "src/a.py"))
     assert decision(out) is None and "Typed" in json.dumps(out)
