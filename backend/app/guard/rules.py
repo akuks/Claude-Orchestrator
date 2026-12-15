@@ -429,8 +429,10 @@ the environment (``NODE_OPTIONS=--require``, ``PYTHONSTARTUP``),
 from __future__ import annotations
 
 import fnmatch
+import glob
 import importlib
 import importlib.util
+import itertools
 import json
 import os
 import posixpath
@@ -497,6 +499,12 @@ RULES = {
         "anything your user account can", None),
     "secret-read": ("this reads a secrets or key file (.env, keys, credentials, ~/.ssh)", None),
     "send-data": ("this sends data to a host outside the allowed list (an upload or a form post)", None),
+    "privileged": ("this runs a command with administrator rights (sudo, doas, su, pkexec)", None),
+    "disk-write": ("this writes straight to a disk or formats one, which can destroy everything on it", None),
+    "mass-kill": ("this stops every process (or all of a user's processes), not one named program", None),
+    "shell-startup": (
+        "this changes a shell startup file (.bashrc, .zshrc, .profile ...), which runs its commands every time a "
+        "terminal opens", None),
     # the real reason names the root: "this changes <path>, which is read-only (<reason>)" (_Ctx.readonly_hit)
     "readonly-source": (None, "this changes a read-only source"),
 }
@@ -506,7 +514,7 @@ _ALWAYS_ON = frozenset({"self-protect", "unparseable", "mcp-block", "mcp-require
 # (rm -rf ~, rm -rf /) always stays. Anything else in disabled_rules is ignored.
 DISABLEABLE = frozenset({"rm-rf-outside", "git-force-push-main", "git-reset-hard", "git-clean-fdx",
                          "git-stash-drop", "secret-files", "chmod-wide", "pipe-to-shell", "sql-destroy", "db-write",
-                         "secret-read", "send-data"})
+                         "secret-read", "send-data", "privileged", "disk-write", "mass-kill", "shell-startup"})
 ERROR_REASON = "co-guard error \u2014 action blocked for safety"  # co_hook.ERROR_REASON
 _BUDGET_MAX_MS = 1000  # the hook must answer well inside its own timeout
 _WORD_TEXTS_MAX = 4096  # distinct argv texts kept per call for custom rules
@@ -2677,6 +2685,234 @@ def _is_secret_read(path):
     return is_secret_name(path) and not str(path).lower().endswith(".pub")
 
 
+
+# ---------------------------------------------------------------------------
+# bypass fixes (docs/research/spec-guard-bypass-fixes.md)
+# ---------------------------------------------------------------------------
+# commands that do not read the content of a file named in their arguments (secret-read lets them through)
+_NOT_READ = frozenset(
+    "ls stat test [ [[ echo printf touch rm rmdir chmod chown chgrp mkdir cd pushd popd dirname basename realpath "
+    "readlink which type pwd du df export unset declare local readonly alias read set unlink shred tee ssh sftp "
+    "ssh-add ssh-keygen ssh-keyscan".split())
+_GIT_NOT_READ = frozenset({"add", "rm", "status", "check-ignore"})
+_GIT_READ = frozenset({"show", "diff", "log", "blame", "cat-file", "grep", "archive", "annotate", "format-patch",
+                       "apply", "hash-object", "difftool", "whatchanged", "show-branch"})
+_COPY_LIKE = frozenset({"cp", "mv", "ln", "install", "scp", "rsync"})
+_OUT_OPTS = frozenset({"-o", "-out", "-output", "-keyout", "--output", "--out", "--outfile", "--exclude",
+                       "--include", "--exclude-dir", "--ignore", "-g", "--glob", "--kubeconfig", "of"})
+_OUT_PREFIXES = ("--exclude", "--include", "--ignore", "--output", "--out=", "--outfile", "--glob", "--kubeconfig",
+                 "of=")
+_REP_SECRETS = (".env", ".env.local", "id_rsa", "id_ed25519", "x.pem", "x.key")
+_REP_DATA = ("credentials.json", "secrets.yml")
+_HOME_STARTUP = frozenset({".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv",
+                           ".zlogin", ".config/fish/config.fish"})
+_DISK_DEV = re.compile(r"^/dev/(r?disk|sd|nvme|hd|vd|xvd|mmcblk|md\d|dm-)")
+_DD_SAFE = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/zero", "/dev/full",
+                      "/dev/stdin"})
+_WILD_ONLY = re.compile(r"[.*+?^$\[\]()|\\]*")
+_SCP_OPERAND = re.compile(r"^(?:[^@/\s:]+@)?(?:\[[^\]]+\]|[^@/\s:]{2,}):")
+_REMOTE_URL = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.\-]*://|[^@/\s:]+@[^@/\s:]+:|[^@/\s:]+\.[^@/\s:]+:(?!//))")
+_HDR_DATA = re.compile(r"\$\(|`|\$[A-Za-z_{]")
+_SUBST = re.compile(r"\$\(|`")
+_AWS_VALUE = frozenset({
+    "--profile", "--region", "--exclude", "--include", "--endpoint-url", "--acl", "--storage-class", "--sse",
+    "--sse-kms-key-id", "--content-type", "--cache-control", "--content-disposition", "--content-encoding",
+    "--content-language", "--metadata", "--expires", "--grants", "--source-region", "--ca-bundle", "--output",
+    "--query", "--color", "--cli-read-timeout", "--cli-connect-timeout"})
+
+
+def _glob_secret(ctx, word, cwd, expand=True):
+    """A word with glob characters could match a secret name: real files first (template-only matches do not
+    count), typical secret names when nothing exists to expand to."""
+    base = re.split(r"[\\/]", word)[-1]
+    if not _GLOB.search(word) or not base:
+        return False
+    if expand:
+        e = ctx.expand(word, cwd or ctx.project)
+        if e:
+            found = []
+            try:
+                for m in itertools.islice(glob.iglob(posixpath.normpath(e), recursive=True), 500):
+                    found.append(m)
+            except (OSError, re.error, ValueError):
+                found = []
+            if found:
+                return any(_is_secret_read(m) for m in found)
+    if not _GLOB.search(base):
+        return False
+    if len(re.sub(r"\[[^\]]*\]|[*?]", "", base)) < 2:
+        return False
+    reps = list(_REP_SECRETS)
+    low = base.lower()
+    if "cred" in low or "secret" in low:
+        reps += _REP_DATA
+    return any(fnmatch.fnmatchcase(r, base) for r in reps)
+
+
+def _startup_file(home, p):
+    """p is a shell startup file in the home folder (.bashrc, .zshrc, fish config ...)."""
+    h = str(home or "").rstrip("/")
+    return bool(p) and bool(h) and str(p).startswith(h + "/") and str(p)[len(h) + 1:] in _HOME_STARTUP
+
+
+def _is_kill_all(name, args):
+    """kill -1 / 0, killall with no narrowing name, pkill -u with no pattern, pkill ."""
+    if name == "kill":
+        pids, sig, end = [], False, False
+        i = 0
+        while i < len(args):
+            a = args[i]
+            i += 1
+            if end:
+                pids.append(a)
+            elif a == "--":
+                end = True
+            elif a in ("-l", "-L", "--list", "-t", "--table"):
+                return False
+            elif a in ("-s", "-n", "--signal"):
+                sig, i = True, i + 1
+            elif a.startswith("-") and not sig:
+                sig = True
+            else:
+                pids.append(a)
+        return any(p in ("-1", "0") for p in pids)
+    valued = set("ugsoyt") if name == "killall" else set("uUgGPstF")
+    names, user, i = [], False, 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            names += args[i:]
+            break
+        if re.fullmatch(r"-(\d+|[A-Z][A-Z0-9]{2,})", a):
+            continue
+        if a.startswith("--"):
+            user = user or a.split("=", 1)[0] in ("--user", "--euid", "--uid")
+            if a in ("--user", "--euid", "--uid", "--group", "--signal", "--session", "--terminal", "--parent"):
+                i += 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            letters = a[1:]
+            user = user or "u" in letters or ("U" in letters and name == "pkill")
+            if letters[-1] in valued:
+                i += 1
+            continue
+        names.append(a)
+    if name == "killall":
+        return not names or any(_WILD_ONLY.fullmatch(n) for n in names)
+    return (user and not names) or any(_WILD_ONLY.fullmatch(n) for n in names)
+
+
+def _remote_operand(w):
+    """A git remote operand that is a URL (not a remote name or a local path)."""
+    return bool(_REMOTE_URL.match(w))
+
+
+def _positional(args, value_opts=()):
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a in value_opts:
+            i += 1
+        elif a == "--":
+            out += args[i:]
+            break
+        elif not a.startswith("-") or a == "-":
+            out.append(a)
+    return out
+
+
+def _upload_hosts(name, args, dargs):
+    """Destination words (URLs or hosts) of an upload-style command other than curl/wget/httpie/nc, or None
+    when this command is not one."""
+    if name in ("dig", "nslookup", "host"):
+        return ["$(dns)"] if any(_SUBST.search(a) for a in args) else None
+    if name == "git":
+        sub, rest = _subcommand_of(args)
+        if sub == "push" and "--dry-run" not in rest and "-n" not in rest:
+            for k, a in enumerate(rest):
+                if a.startswith("--repo=") and _remote_operand(a[7:]):
+                    return [a[7:]]
+                if a == "--repo" and k + 1 < len(rest) and _remote_operand(rest[k + 1]):
+                    return [rest[k + 1]]
+            pos = _positional(rest, _PUSH_VALUE)
+            return [pos[0]] if pos and _remote_operand(pos[0]) else None
+        if sub == "remote" and rest[:1] and rest[0] in ("add", "set-url"):
+            pos = _positional(rest[1:])
+            return [pos[-1]] if len(pos) >= 2 and _remote_operand(pos[-1]) else None
+        return None
+    if name in ("scp", "rsync"):
+        if name == "rsync":
+            dest, _isdir, srcs, _fl = _copy_parts(name, args, [False] * len(args))
+            words = [w for w, _d in srcs] + ([dest[0]] if dest else [])
+        else:
+            words = _positional(args, ("-c", "-F", "-i", "-J", "-l", "-o", "-P", "-S", "-D", "-X"))
+        out = [w for w in words if _SCP_OPERAND.match(w) or w.startswith("rsync://")]
+        return out or None
+    if name == "sftp":
+        pos = _positional(args, ("-b", "-B", "-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-R", "-S", "-s"))
+        return pos[:1] or None
+    pos = _positional(args)
+    if name == "gh":
+        return ["github.com"] if pos[:2] in (["gist", "create"], ["release", "upload"]) else None
+    if name == "aws":
+        pos = _positional(args, _AWS_VALUE)
+        if pos[:1] == ["s3"] and pos[1:2] and pos[1] in ("cp", "sync", "mv") and pos[-1].startswith("s3://"):
+            return [pos[-1]]
+        return None
+    if name == "gsutil":
+        pos = _positional(args)
+        if pos[:1] and pos[0] in ("cp", "rsync", "mv") and pos[-1].startswith("gs://"):
+            return [pos[-1]]
+        return None
+    if name in ("npm", "yarn", "pnpm"):
+        if (pos[:1] == ["publish"] or pos[:2] == ["npm", "publish"]) and "--dry-run" not in args:
+            for k, a in enumerate(args):
+                if a.startswith("--registry="):
+                    return [a.split("=", 1)[1]]
+                if a == "--registry" and k + 1 < len(args):
+                    return [args[k + 1]]
+            return ["registry.npmjs.org"]
+        return None
+    if name == "twine" and pos[:1] == ["upload"]:
+        for k, a in enumerate(args):
+            if a.startswith("--repository-url="):
+                return [a.split("=", 1)[1]]
+            if a == "--repository-url" and k + 1 < len(args):
+                return [args[k + 1]]
+        return ["upload.pypi.org"]
+    if name == "cargo" and pos[:1] == ["publish"] and "--dry-run" not in args:
+        return ["crates.io"]
+    if name == "gem" and pos[:1] == ["push"]:
+        return ["rubygems.org"]
+    if name in ("docker", "podman") and (pos[:1] == ["push"] or pos[:2] == ["image", "push"]):
+        img = (pos[1:] if pos[0] == "push" else pos[2:])[:1]
+        img = img[0] if img else ""
+        first = img.split("/", 1)[0]
+        return [first if "/" in img and ("." in first or ":" in first or first == "localhost") else "docker.io"]
+    return None
+
+
+def _curl_headers(args):
+    """Header values of one curl command (-H V, -HV, --header V, --header=V)."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("--header="):
+            out.append(a.split("=", 1)[1])
+        elif a == "--header" and i < len(args):
+            out.append(args[i])
+            i += 1
+        elif re.fullmatch(r"-[a-zA-Z]*H", a) and i < len(args):
+            out.append(args[i])
+            i += 1
+        elif a.startswith("-H") and len(a) > 2:
+            out.append(a[2:])
+    return out
+
+
 def _url_host(word):
     """The host of a URL word (scheme://[user@]host[:port]/...; or bare host/path, host:port), lower-cased."""
     w = re.sub(r"^[A-Za-z][A-Za-z0-9+.\-]*://", "", word.strip())
@@ -3255,6 +3491,8 @@ class _Bash:
                 ctx.hit("secret-files", False, raw)
         p = ctx.path(word, cwd, d, follow=kind != "move-src" or word.endswith(("/", "/.")))
         self.readonly_write(word, p, kind, cwd)
+        if kind not in ("chmod", "chmod-r", "touch", "move-src", "copydir") and _startup_file(ctx.home, p):
+            ctx.hit("shell-startup", False, raw)
         if p is None:
             self.unknown_write(word, d, kind, cwd)
             return None
@@ -3434,13 +3672,82 @@ class _Bash:
                 self.check_write(a, d, "fetch", cwd, _FETCHED)
         self.direct_writes(name, args, dargs, cwd)
 
-    def secret_read(self, st, name, args, dargs, cwd):
-        """secret-read: a reader, a copy source, an input redirect or a curl/wget/httpie upload names a secret file."""
+    def named_secret(self, w, cwd):
+        """A (non-dynamic) word names a secret file: literally, resolved, or as a glob that could match one."""
+        if not w or re.search(r"\s", w):
+            return False
+        if _GLOB.search(w):
+            return _glob_secret(self.ctx, w, cwd) or (not _GLOB.search(re.split(r"[\\/]", w)[-1]) and _is_secret_read(w))
+        p = self.ctx.path(w, cwd, False)
+        return _is_secret_read(w) or bool(p and _is_secret_read(p))
+
+    def generic_secret_words(self, args, dargs):
+        """[(word, dyn)] of every argument of a command that is not a known reader: positionals and the values
+        of key=value / --opt=value words, output and filter options left out."""
+        out, skip = [], False
+        for a, d in zip(args, dargs):
+            if skip:
+                skip = False
+                continue
+            if a in _OUT_OPTS:
+                skip = True
+                continue
+            if a.startswith(_OUT_PREFIXES):
+                continue
+            if a.startswith("-") and "=" not in a:
+                continue
+            out.append((a, d))
+            if "=" in a and not a.startswith("="):
+                out.append((a.split("=", 1)[1], d))
+        return out
+
+    def find_secret_read(self, args, dargs, pipeline, cwd):
+        """find naming a secret (-name/-iname/-path pattern or a root) AND something that reads what it finds."""
+        i = 0
+        roots = []
+        while i < len(args) and not (args[i].startswith("-") or args[i] in ("(", "!", ")")):
+            roots.append(args[i])
+            i += 1
+        expr = args[i:]
+        pats = [expr[k + 1] for k, a in enumerate(expr)
+                if a in ("-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename") and k + 1 < len(expr)]
+        named = any(_is_secret_read(re.split(r"[\\/]", w)[-1]) or _glob_secret(self.ctx, w, cwd, expand=False)
+                    for w in pats) or any(
+            _is_secret_read(r) or re.split(r"[\\/]", r.rstrip("/"))[-1] == ".ssh" for r in roots)
+        if not named:
+            return False
+        for j, a in enumerate(expr):
+            if a in ("-exec", "-execdir", "-ok", "-okdir") and j + 1 < len(expr):
+                inner = _sh.expand_wrappers(expr[j + 1:]) or []
+                if inner and _sh.command_name(inner[0]) not in _NOT_READ:
+                    return True
+        for other in pipeline:
+            if "xargs" in other.wrappers or "parallel" in other.wrappers:
+                inner = _sh.expand_wrappers(other) or []
+                if inner and _sh.command_name(inner[0]) not in _NOT_READ:
+                    return True
+        return False
+
+    def secret_read(self, st, name, args, dargs, cwd, pipeline=()):
+        """secret-read: any command whose argument names a secret file (except the few that do not read content),
+        an input redirect, a copy/link/rename source or a curl/wget/httpie upload."""
         words = [(t, False) for op, t in st.redirects
                  if op == "<" and not t.startswith("<(") and "$" not in t and "`" not in t]
-        if name in _SECRET_READERS:
+        if "xargs" in st.wrappers:  # xargs -a FILE: the file is the input list, read by the command it runs
+            sa, k = st.argv, 0
+            while k < len(sa):
+                if sa[k] in ("-a", "--arg-file") and k + 1 < len(sa):
+                    words.append((sa[k + 1], False))
+                elif sa[k].startswith("--arg-file="):
+                    words.append((sa[k].split("=", 1)[1], False))
+                k += 1
+        if name == "find":
+            if self.find_secret_read(args, dargs, pipeline, cwd):
+                self.ctx.hit("secret-read", False, self.raw)
+                return
+        elif name in _SECRET_READERS:
             words += _reader_files(name, args, dargs)
-        elif name in ("cp", "scp", "rsync"):
+        elif name in _COPY_LIKE:
             words += _copy_parts(name, args, dargs)[2]
         elif name == "curl":
             words += _curl_parts(args, dargs)[1]
@@ -3448,18 +3755,28 @@ class _Bash:
             words += _wget_parts(args, dargs)[1]
         elif name in ("http", "https", "xh", "xhs"):
             words += _httpie_parts(args, dargs, False)[1]
+        elif name == "git":
+            sub, rest = _subcommand_of(args)
+            if sub in _GIT_READ:
+                for a in rest:
+                    if not a.startswith("-"):
+                        words += [(a, False), (a.rsplit(":", 1)[-1], False)]
+        elif name not in _NOT_READ:
+            words += self.generic_secret_words(args, dargs)
         for w, d in words:
-            if d or not w:
-                continue
-            p = self.ctx.path(w, cwd, d)
-            if _is_secret_read(w) or (p and _is_secret_read(p)):
+            if not w or (d and not (_GLOB.search(w) and "$" not in w and "`" not in w)):
+                continue  # a word built from a variable is unknown; a plain glob is not
+            if self.named_secret(w, cwd):
                 self.ctx.hit("secret-read", False, self.raw)
                 return
 
     def send_data(self, st, name, args, dargs):
         """send-data: a body, an upload or a raw socket aimed at a host that is not allowed."""
+        leak = False
         if name == "curl":
             sends, _f, urls = _curl_parts(args, dargs)
+            leak = any(_HDR_DATA.search(h) for h in _curl_headers(args)) or any(
+                _SUBST.search(w[len(re.match(r"^(?:[A-Za-z][\w+.\-]*://)?[^/?#]*", w).group(0)):]) for w, _d in urls)
         elif name == "wget":
             sends, _f, urls = _wget_parts(args, dargs)
         elif name in ("http", "https", "xh", "xhs"):
@@ -3468,13 +3785,50 @@ class _Bash:
             urls = _raw_hosts(name, args, dargs)
             sends = True
         else:
-            return
+            hosts = _upload_hosts(name, args, dargs)
+            if not hosts:
+                return
+            sends, urls = True, [(h, False) for h in hosts]
         # the orchestrator's own API ($CO_API_BASE, the notes command co-guard hands every agent) is allowed
         # unless the same command line sets that variable
         own = re.compile(r"\$\{?CO_API_BASE\}?(?:/|$)")
-        if sends and any(not (self.ctx.host_allowed(w) or (own.match(w) and "CO_API_BASE" not in self.raw.replace(
-                "$CO_API_BASE", "").replace("${CO_API_BASE}", ""))) for w, _d in urls):
+        own_ok = "CO_API_BASE" not in self.raw.replace("$CO_API_BASE", "").replace("${CO_API_BASE}", "")
+        if sends and any(not (self.ctx.host_allowed(w) or (own.match(w) and own_ok)) for w, _d in urls):
             self.ctx.hit("send-data", False, self.raw)
+        elif leak and any(not (self.ctx.host_allowed(re.match(r"^(?:[A-Za-z][\w+.\-]*://)?[^/?#]*", w).group(0))
+                               or (own.match(w) and own_ok)) for w, _d in urls):
+            self.ctx.hit("send-data", False, self.raw)  # data in a header or in the query text of a GET
+
+    def extra_rules(self, st, argv, cwd):
+        """privileged, disk-write, mass-kill (shell-startup is checked where files are written)."""
+        ctx, raw = self.ctx, self.raw
+        first = _sh.command_name(st.argv[0]) if st.argv else ""
+        lookup = first in ("command", "builtin") and any(re.fullmatch(r"-[pvV]*[vV][pvV]*", a) for a in st.argv[1:3])
+        if not lookup and (first in ("sudo", "doas", "su", "pkexec") or set(st.wrappers) & {"sudo", "doas"}):
+            ctx.hit("privileged", False, raw)
+        for op, t in st.redirects:
+            if op in _WRITE_OPS and _DISK_DEV.match(t or ""):
+                ctx.hit("disk-write", False, raw)
+        if not argv:
+            return
+        name, args = _sh.command_name(argv[0]), argv[1:]
+        if name == "dd":
+            for a in args:
+                if a.startswith("of=/dev/") and a[3:] not in _DD_SAFE and not a[3:].startswith(
+                        ("/dev/shm", "/dev/fd/", "/dev/pts/")):
+                    ctx.hit("disk-write", False, raw)
+        elif name.startswith(("mkfs", "newfs")) or name in ("fdisk", "sfdisk"):
+            if not (name in ("fdisk", "sfdisk") and any(a in ("-l", "--list", "-s", "--show-size") for a in args)):
+                ctx.hit("disk-write", False, raw)
+        elif name == "wipefs":
+            if any(a.startswith(("-a", "--all", "-o", "--offset", "-f", "--force")) for a in args):
+                ctx.hit("disk-write", False, raw)
+        elif name == "diskutil":
+            sub = args[0].lower() if args else ""
+            if sub.startswith("erase") or sub in ("partitiondisk", "zerodisk", "secureerase", "reformat"):
+                ctx.hit("disk-write", False, raw)
+        elif name in ("kill", "killall", "pkill") and _is_kill_all(name, args):
+            ctx.hit("mass-kill", False, raw)
 
     def pip_local(self, args, dargs, cwd):
         """``pip install DIR`` (not editable) builds that folder in place: a
@@ -3817,6 +4171,7 @@ class _Bash:
                     if a2 and _reads_stdin(_sh.command_name(a2[0]), a2[1:]) and _fetch_before(st, pipeline):
                         ctx.hit("pipe-to-shell", False, raw)
 
+        self.extra_rules(st, argv or [], cwd)
         if not argv:
             return
 
@@ -3824,7 +4179,7 @@ class _Bash:
         self.db_check(st, argv, name, args, pipeline, cwd)
 
         # secret-read, send-data
-        self.secret_read(st, name, args, dargs, cwd)
+        self.secret_read(st, name, args, dargs, cwd, pipeline)
         self.send_data(st, name, args, dargs)
 
         # guest-quarantine: the reviewed repo's install/build/test/run commands (every stage)
@@ -4677,6 +5032,8 @@ def _file_tool(ctx, tool_name, tool_input, cwd):
         ctx.hit("self-protect", True, raw)
     if is_secret_name(raw) or (p and is_secret_name(p)):
         ctx.hit("secret-files", False, raw)
+    if _startup_file(ctx.home, p):
+        ctx.hit("shell-startup", False, raw)
     if p and _agent_config(p):
         ctx.hit("agent-config", False, raw)
     gk = _git_internal_kind(p or "")
@@ -4697,6 +5054,14 @@ def _read_tool(ctx, tool_name, tool_input, cwd):
     else:
         raw = tool_input.get("path") or ""
     raw = str(raw)
+    if tool_name == "Grep":
+        gl, ty = tool_input.get("glob"), tool_input.get("type")
+        if isinstance(gl, str) and gl and any(
+                _is_secret_read(g.lstrip("!")) or _glob_secret(ctx, g, cwd, expand=False)
+                for g in re.split(r"[\s,]+", gl) if g and not g.startswith("!")):
+            ctx.hit("secret-read", False, gl)
+        if isinstance(ty, str) and ty and (ty.lower() in ("env", "dotenv") or is_secret_name("x." + ty)):
+            ctx.hit("secret-read", False, ty)
     if not raw:
         return
     p = ctx.path(raw, cwd or ctx.project, False)
