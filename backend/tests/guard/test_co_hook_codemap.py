@@ -191,6 +191,7 @@ def test_real_file_gets_its_decision_once_per_map_set_but_still_before_an_edit(c
     edit = {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_use_id": "tu2", "session_id": "s1",
             "cwd": str(crun.project), "tool_input": {"file_path": str(crun.project / "src" / "billing.py"),
                                                      "old_string": "x", "new_string": "y"}}
+    assert crun(edit)["hookSpecificOutput"]["permissionDecision"] == "deny"  # asked once before the edit
     assert "D-012" in ctx(crun(edit))
     # and the edit note does not use up the map set of another helper
     assert "D-012" in ctx(crun(answer("src/billing.py", agent="h1"), event="PostToolUse"))

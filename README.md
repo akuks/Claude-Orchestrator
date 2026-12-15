@@ -1184,19 +1184,21 @@ deleted. Adding a decision counts as verifying it.
 **When agents see notes.** Only on an *own* project, only when the
 `decisions` ground-rules switch is on, and only for the project's active
 decisions as they were when the run started (a decision added mid-run is not
-seen by that run). co-guard shows notes right before an agent edits a file with
-`Edit`, `Write`, `MultiEdit` or `NotebookEdit`, when the file matches a
-decision's touches (an exact path, a folder, or a glob). Edits made through the
-shell (`sed`, `echo >`, and so on) get **no** notes. Each note is the title, the
-kind and date, the why, and the see path. At most 3 notes per edit, most
-specific match first (exact, then folder, then glob; a decision ranks by its
-best-matching touches entry), then newest, and a
-decision is shown **once per conversation and per helper**; after a context
-compaction they can be shown again. The notes are data, not orders, and tell the
-agent: if the change would contradict one, do not make it, file a question with
-your recommendation and end the turn. The note arrives as the edit is about to run, so on a real
-run an agent may make the edit first and then revert it and ask; check the diff when an agent says
-it reverted. Each showing is logged on the run as
+seen by that run). co-guard acts right before an agent edits a file with
+`Edit`, `Write`, `MultiEdit` or `NotebookEdit` (or writes it through the shell, when the
+guard can tell which file), when the file matches a decision's touches (an exact path, a
+folder, or a glob). The **first** such edit in a conversation (and per helper) is
+**refused once**, before it runs, with a message that quotes the decisions (number, title, kind
+and date, why, see path) and tells the agent: if the change goes against the decision, do not
+make it, stop and ask (file a question with your recommendation); if it is consistent, retry the
+same edit. The retry is allowed, and later edits under the same decisions are never asked again
+in that conversation. A decision is asked once per **conversation and per helper**; another
+decision, covering another file, asks once more. At most 3 decisions are quoted per
+refusal, most specific match first (exact, then folder, then glob; a decision ranks by its
+best-matching touches entry), then newest. After the retry the same notes also arrive as
+context, as before (once per conversation and per helper; after a context compaction they can be
+shown again). The notes are data, not orders. A hook error never refuses an edit because of a
+decision. Each showing is logged on the run as
 *Showed D-012, D-015 before editing path*. The matching is time-boxed (0.15 s and
 4000 pattern checks per note), so a pile of very costly glob patterns cannot slow an
 edit down. Decisions are checked newest first; when the time box runs out the older
@@ -1732,8 +1734,10 @@ says what it waits for runs one step after another.
   "Step 4 waits for step 6, which comes later." or "Run at most 1 to 4 steps at once."
 - **On the run page** every step that is working shows "Running" at the same time; the header still
   reads "N of M steps done". A step that fails stops the others that are working, the same way Cancel
-  does; Retry continues. Inside **one** step, agents are not stopped when one of them fails: the run
-  shows "failed" while the others finish their turn. "Run again from here" restarts that step and every step that waits for it.
+  does (no new step starts and the running ones are cancelled; their spend so far is kept); Retry
+  continues. Inside **one** step the same holds: when one agent fails, the others of that step that are
+  running or queued are cancelled at once, with the reason "stopped: another agent in this step failed",
+  and their spend so far is kept. "Run again from here" restarts that step and every step that waits for it.
   Approvals waiting for a person do not stop other steps; the run shows "Waiting for you" only when
   nothing else can run. A step that waits for several steps gets their results one after another,
   each under "From <step name>:" in "the previous step's result".
@@ -2846,8 +2850,9 @@ items marked ⚠️ or ⬜ on your first live runs, and all of them after a Clau
    ([Claude plan limits](#claude-plan-limits))
 3. ✅ **Ask about this run:** the JSON result carries `result` and `total_cost_usd`, and the disallowed tools
    are really off. ([Ask about this run](#ask-about-this-run))
-4. ⚠️ **Decision memory:** the note reaches the model before an edit. Asked to break a decision, the agent made
-   the edit, then reverted it and filed a question. It does not reliably stop *before* the edit.
+4. ⚠️ **Decision memory:** the note reached the model only as the edit ran, so the agent made the edit, then
+   reverted it and filed a question. Now the first edit under a decision is refused once, with the decision
+   quoted, before it runs. Not yet re-checked on a real run.
    ([Decision memory](#decision-memory))
 5. ⚠️ **Suggested decisions:** after a run with a commit, the reply was read and gave one sensible suggestion.
    Still open: thread-close lessons, and agents filing suggestions on their own.
@@ -2859,7 +2864,8 @@ items marked ⚠️ or ⬜ on your first live runs, and all of them after a Clau
 8. ⚠️ **Workflow run control:** approve ahead and "Run again from here" work with real agents. Still open: the
    project check lock. ([Workflow run control](#workflow-run-control))
 9. ✅ **Steps side by side:** two real agent steps ran at once, and a failure in one stopped the other within a
-   second. Two agents inside the **same** step are not stopped (see the section). ([Steps side by side](#steps-side-by-side))
+   second. A later run showed a second agent in the **same** step running on after the first failed; that is
+   fixed: the others of the step are now cancelled too (see the section). ([Steps side by side](#steps-side-by-side))
 10. ⚠️ **Code map:** npm refused the same path as both its user and global config; each now gets its own empty
     file. Still open: a full build with the real tool. It cannot start while another codebase-memory-mcp
     process with a different cache folder runs on the same account (for example from a Claude Code plugin).

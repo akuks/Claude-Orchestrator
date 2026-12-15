@@ -87,6 +87,7 @@ GATE_ERROR_WORDS = "the gate could not run (internal error)"
 FIXER_GONE_WORDS = "the fixer agent is not available"
 FIX_UNFINISHED_WORDS = "the fix did not finish"
 FIX_CANCELLED_WORDS = "the fix was cancelled"
+STOPPED_SIBLING_WORDS = "stopped: another agent in this step failed"
 NO_COMMAND_WORDS = "the gate has no command to run"
 NO_FOLDER_WORDS = "the gate's project is missing or has no directory"
 GUARD_BLOCKED_PREFIX = "blocked by the guard"
@@ -1639,12 +1640,20 @@ class WorkflowRunner:
                 rows = (await s.execute(select(Task.id, Task.stage_index, Task.stage_attempt).where(
                     Task.workflow_run_id == run.id, Task.status.in_([*Status.ACTIVE, Status.PAUSED])))).all()
                 tids = []
+                siblings = []  # still-active agents of a step that failed: stopped with a plain reason
                 for tid, j, att in rows:
                     if j is None or not (0 <= j < len(stages)) or (att or 0) != _attempt(run, j):
                         continue
                     if j in stopped or (_kind(run, j) == "agent"
                                         and get_state(run, j).get("status") == "running"):
                         tids.append(tid)
+                    elif _kind(run, j) == "agent" and get_state(run, j).get("status") == "failed":
+                        tids.append(tid)
+                        siblings.append(tid)
+                for tid in siblings:
+                    t = await s.get(Task, tid)
+                    if t is not None and not t.error:
+                        t.error = STOPPED_SIBLING_WORDS
                 if not stopped and not tids:
                     return None
                 await s.commit()

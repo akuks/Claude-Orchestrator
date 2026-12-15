@@ -83,7 +83,16 @@ def test_five_hundred_files_return_the_first_fifty_sorted(tmp_path):
 # ---- the hook shows the decisions -------------------------------------------------------------------
 
 
+def asked(run, payload):
+    """The first covered write of a conversation is refused once with the decisions quoted."""
+    out = run(payload)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "retry the same edit" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 def test_redirect_into_a_covered_file_shows_its_decision_once(srun):
+    assert "D-012" in asked(srun, shell("echo 'TOTAL = 1' > src/billing.py", cwd=str(srun.project)))
     out = srun(shell("echo 'TOTAL = 1' > src/billing.py", cwd=str(srun.project)))
     text = ctx(out)
     assert text.startswith(co_hook.DECISIONS_FRAME) and "D-012 (decision, 2026-11-20): Money in cents" in text
@@ -96,13 +105,16 @@ def test_redirect_into_a_covered_file_shows_its_decision_once(srun):
             "cwd": str(srun.project), "tool_input": {"file_path": str(srun.project / "src" / "billing.py"),
                                                      "old_string": "x", "new_string": "y"}}
     assert srun(edit) is None
-    # another conversation is
+    # another conversation is asked, then shown
+    asked(srun, shell("echo y > src/billing.py", session="s2", cwd=str(srun.project)))
     assert "D-012" in ctx(srun(shell("echo y > src/billing.py", session="s2", cwd=str(srun.project))))
 
 
 def test_monitor_and_heredoc_and_folder_rules(srun):
     (srun.project / "docs").mkdir()
-    out = srun(shell("cat > docs/guide.md <<'EOF'\nhello\nEOF", tool="Monitor", cwd=str(srun.project)))
+    cmd = shell("cat > docs/guide.md <<'EOF'\nhello\nEOF", tool="Monitor", cwd=str(srun.project))
+    assert "D-013" in asked(srun, cmd)
+    out = srun(cmd)
     assert "D-013 (decision, 2026-11-20): Docs" in ctx(out)
 
 
@@ -152,7 +164,7 @@ def test_a_command_writing_500_files_stays_within_the_hook_budget(plugin, tmp_pa
         t0 = time.monotonic()
         out = run(shell(cmd, session=f"s{i}", tid=f"t{i}", cwd=str(run.project)))
         times.append(time.monotonic() - t0)
-        assert "D-001" in ctx(out)
+        assert "D-001" in out["hookSpecificOutput"]["permissionDecisionReason"]
     assert statistics.median(times) < 1.0, times
     rec = [r for r in run.spool() if r.get("nudge") == "decisions"][-1]
     assert len(rec["ids"]) <= co_hook.DECISIONS_MAX_NOTES
