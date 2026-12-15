@@ -736,6 +736,21 @@ A plain GET (no body) is never held, so data put in a URL's query text
 file name or a host built from a variable is unknown, so a name is not a hit and
 a host counts as not allowed. Set `CO_GUARD_ALLOWED_HOSTS` (comma or JSON list of
 host patterns such as `*.github.com`) to let known hosts receive data.
+Environment variables are not checked: `env`, `printenv`, `echo $VAR` and
+`/proc/self/environ` still show what the agent's process holds, and that
+includes the agent's own Claude and GitHub tokens. Only network isolation stops
+those leaving. Data built from literals into a URL query is not seen either.
+
+`secret-read` now also holds any command whose argument names a secret file
+(except `ls`, `stat`, `test`, `echo`, `touch`, `rm`, `chmod`, `git add` and a few
+others), glob words that could match one (`.en*`, `id_*`, `*.pem`), a rename or
+link of one, and `find` or `xargs` feeding one to a reader. `send-data` also
+holds `git push <url>`, `scp`, `rsync`, `sftp`, `gh gist create`, `aws s3 cp`,
+`npm publish`, `docker push` and similar to a host not in the list, and curl
+headers or query text built from `$(...)` or a variable. Four more
+confirmable rules: `privileged` (sudo, doas, su, pkexec), `disk-write`,
+`mass-kill` and `shell-startup` (writes to `~/.bashrc`, `~/.zshrc`, ...).
+Details: `docs/research/spec-guard-bypass-fixes.md`.
 
 co-guard is a **seatbelt, not a sandbox**: it reads the command text and tool
 input before a call runs, not what the program then does. Accepted limits
