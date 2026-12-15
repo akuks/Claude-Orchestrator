@@ -1732,8 +1732,10 @@ says what it waits for runs one step after another.
   "Step 4 waits for step 6, which comes later." or "Run at most 1 to 4 steps at once."
 - **On the run page** every step that is working shows "Running" at the same time; the header still
   reads "N of M steps done". A step that fails stops the others that are working, the same way Cancel
-  does; Retry continues. Inside **one** step, agents are not stopped when one of them fails: the run
-  shows "failed" while the others finish their turn. "Run again from here" restarts that step and every step that waits for it.
+  does (no new step starts and the running ones are cancelled; their spend so far is kept); Retry
+  continues. Inside **one** step the same holds: when one agent fails, the others of that step that are
+  running or queued are cancelled at once, with the reason "stopped: another agent in this step failed",
+  and their spend so far is kept. "Run again from here" restarts that step and every step that waits for it.
   Approvals waiting for a person do not stop other steps; the run shows "Waiting for you" only when
   nothing else can run. A step that waits for several steps gets their results one after another,
   each under "From <step name>:" in "the previous step's result".
@@ -2859,7 +2861,8 @@ items marked ⚠️ or ⬜ on your first live runs, and all of them after a Clau
 8. ⚠️ **Workflow run control:** approve ahead and "Run again from here" work with real agents. Still open: the
    project check lock. ([Workflow run control](#workflow-run-control))
 9. ✅ **Steps side by side:** two real agent steps ran at once, and a failure in one stopped the other within a
-   second. Two agents inside the **same** step are not stopped (see the section). ([Steps side by side](#steps-side-by-side))
+   second. A later run showed a second agent in the **same** step running on after the first failed; that is
+   fixed: the others of the step are now cancelled too (see the section). ([Steps side by side](#steps-side-by-side))
 10. ⚠️ **Code map:** npm refused the same path as both its user and global config; each now gets its own empty
     file. Still open: a full build with the real tool. It cannot start while another codebase-memory-mcp
     process with a different cache folder runs on the same account (for example from a Claude Code plugin).
