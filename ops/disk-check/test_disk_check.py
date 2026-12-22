@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -65,6 +66,15 @@ class ScanTests(unittest.TestCase):
         r = disk_check.scan([self.root], depth=3, big_file_bytes=10**9)
         self.assertIn(locked, r["skipped"])
 
+    def test_scan_symlink_root_trailing_slash(self):
+        with tempfile.TemporaryDirectory() as other:
+            _write(os.path.join(other, "f"), 100)
+            link = os.path.join(self.root, "lnk")
+            os.symlink(other, link)
+            r = disk_check.scan([link + "/"], depth=3, big_file_bytes=10**9)
+        self.assertEqual(r["sizes"], {})
+        self.assertEqual(r["skipped"], [link])
+
     def test_scan_missing_root(self):
         missing = os.path.join(self.root, "nope")
         r = disk_check.scan([missing], depth=3, big_file_bytes=10**9)
@@ -99,11 +109,39 @@ class CompareTests(unittest.TestCase):
         c = disk_check.compare(old, new, 20)
         self.assertEqual(c["new_big_files"], [{"path": "/new", "bytes": 9}])
 
+    def test_compare_collapses_ancestor_chain(self):
+        old = {"sizes": {"/r": 0, "/r/a": 0, "/r/a/b": 0, "/r/c": 10}, "big_files": {}, "skipped": []}
+        new = {"sizes": {"/r": 1000, "/r/a": 1000, "/r/a/b": 990, "/r/c": 10}, "big_files": {}, "skipped": []}
+        c = disk_check.compare(old, new, 20)
+        self.assertEqual([g["path"] for g in c["growers"]], ["/r/a/b"])
+
+    def test_compare_keeps_parent_when_growth_is_spread(self):
+        old = {"sizes": {"/r": 0, "/r/x": 0, "/r/y": 0}, "big_files": {}, "skipped": []}
+        new = {"sizes": {"/r": 1000, "/r/x": 500, "/r/y": 500}, "big_files": {}, "skipped": []}
+        c = disk_check.compare(old, new, 20)
+        self.assertEqual([g["path"] for g in c["growers"]], ["/r", "/r/x", "/r/y"])
+
     def test_compare_top_limit(self):
         new = {"sizes": {f"/p{i}": i for i in range(30)}, "big_files": {}, "skipped": []}
         c = disk_check.compare({"sizes": {}, "big_files": {}, "skipped": []}, new, 20)
         self.assertEqual(len(c["growers"]), 20)
         self.assertEqual(len(c["largest"]), 20)
+
+class SnapshotTests(unittest.TestCase):
+    def test_corrupt_snapshot_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "2026-12-01.json"), "w") as f:
+                json.dump({"sizes": {"/a": 1}, "big_files": {}, "skipped": []}, f)
+            with open(os.path.join(d, "2026-12-15.json"), "w") as f:
+                f.write("{trunc")
+            name, data = disk_check._latest_before(d, "2026-12-22")
+        self.assertEqual(name, "2026-12-01")
+        self.assertEqual(data["sizes"], {"/a": 1})
+
+    def test_write_snapshot_atomic(self):
+        with tempfile.TemporaryDirectory() as d:
+            disk_check._write_snapshot(d, "2026-12-22", {"sizes": {}, "big_files": {}, "skipped": []})
+            self.assertEqual(os.listdir(d), ["2026-12-22.json"])
 
 
 if __name__ == "__main__":

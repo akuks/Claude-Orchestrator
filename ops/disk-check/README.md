@@ -8,9 +8,9 @@ Finds what fills this Mac's disk fastest. It reports only; nothing is removed un
 - **Report:** `reports/YYYY-MM-DD.md` (not in git): growth since last week, biggest items, what each is and
   whether it is safe to remove. The first run only sets the starting point.
 - **Approving:** the run ends with a numbered question in the Orchestrator's Questions inbox. Answer with the
-  numbers to move to the Trash, or `none`. Only those exact paths move, to `~/.Trash`, so you can put them back.
+  numbers to move to the Trash, or `none`. Only those exact paths move, to `~/.Trash`; to restore one, drag it back (Finder's "Put Back" does not work for them). Answers other than numbers or ranges like `3-6` move nothing.
   `trash_items.py` refuses anything outside the folders above, a top folder itself, symlinks, and anything that
-  is or holds `.env`, `.secret.key`, `*.db` or Claude settings. You can also just clear things yourself.
+  is or holds a protected file (any case: `.env*`, `*.db*`, `*.sqlite*`, keys, Claude settings, credentials), a git repository, or a folder it cannot fully read. You can also just clear things yourself.
 
 ## By hand
 

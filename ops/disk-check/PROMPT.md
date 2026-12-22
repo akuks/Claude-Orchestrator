@@ -34,9 +34,20 @@ Steps:
    at most 600 characters and at most 4 options of 200 characters, so the list stays in the report. Fields:
    - "question": "Disk check <date>: <N> items (<total size>) could go to the Trash. The numbered list is in
      ops/disk-check/reports/<date>.md under Candidates. Which numbers should I move to the Trash?"
-   - "options": ["none", "all marked yes"], "reversible": true, "blocks": "Moving approved items to the Trash".
+   - "options": ["none"], "reversible": true, "blocks": "Moving approved items to the Trash".
+   Never offer an "all" option: the owner approves items by number.
    Then end your reply with the numbered list. If there are no candidates, file nothing and say so.
-5. Only in the follow-up step after the owner answers: if they gave numbers, run
-   `python3 /Users/ashutosh/Projects/Work/Claude-Orchestrator/ops/disk-check/trash_items.py <the exact paths of those numbers>`
-   and nothing else ("all marked yes" means every Candidates row marked yes, from the report). Report what was moved to the Trash, what was refused and why, what was missing, and the
-   space freed. If they said none, or anything unclear, move nothing and say so.
+5. Only in the follow-up step after the owner answers:
+   - The numbers refer to the Candidates table in the report named in the question (that date, not a newer one).
+     Read the paths from that table.
+   - Accept only explicit numbers, separated by commas or spaces, and ranges written like "3-6". Anything else
+     ("all", "yes", "the caches", a number not in the table, a mix you are unsure of) is unclear: move nothing,
+     say what was unclear and ask again.
+   - Before moving, `ls -ld` each chosen path. If it is gone, or is now a different kind of thing than the report
+     says, leave it out and say so.
+   - Run `python3 /Users/ashutosh/Projects/Work/Claude-Orchestrator/ops/disk-check/trash_items.py <the exact paths>`
+     once, with only those paths, and nothing else.
+   - Report what was moved to the Trash, what was refused and why, what was missing, and the space freed.
+     Space returns only when the owner empties the Trash; Finder's "Put Back" does not work for these items,
+     so to restore one, drag it back from the Trash.
+   - If they said none, move nothing and say so.

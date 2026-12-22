@@ -58,7 +58,7 @@ def scan(roots: list, depth: int, big_file_bytes: int) -> dict:
         return total
 
     for root in roots:
-        root = os.path.expanduser(root)
+        root = os.path.expanduser(root).rstrip(os.sep) or os.sep
         if not os.path.isdir(root) or os.path.islink(root):
             skipped.append(root)
             continue
@@ -78,6 +78,14 @@ def compare(old, new: dict, top: int) -> dict:
         change = after - before.get(p, 0)
         if change > 0:
             growers.append({"path": p, "before": before.get(p, 0), "after": after, "change": change})
+    # One growing item shows once: drop a folder when a single child folder explains 90% of its growth.
+    by_path = {g["path"]: g for g in growers}
+    explained = set()
+    for g in growers:
+        parent = os.path.dirname(g["path"])
+        if parent in by_path and g["change"] >= 0.9 * by_path[parent]["change"]:
+            explained.add(parent)
+    growers = [g for g in growers if g["path"] not in explained]
     growers.sort(key=lambda g: (-g["change"], g["path"]))
     old_big = old.get("big_files", {})
     new_big = [{"path": p, "bytes": b} for p, b in sorted(new["big_files"].items(), key=lambda kv: -kv[1])
@@ -86,13 +94,28 @@ def compare(old, new: dict, top: int) -> dict:
 
 
 def _latest_before(snap_dir: str, today: str):
+    """(date, data) of the newest readable snapshot before today, else (None, None). Unreadable ones are skipped."""
     if not os.path.isdir(snap_dir):
         return None, None
-    names = sorted(n for n in os.listdir(snap_dir) if n.endswith(".json") and n[:-5] < today)
-    if not names:
-        return None, None
-    with open(os.path.join(snap_dir, names[-1])) as f:
-        return names[-1][:-5], json.load(f)
+    names = sorted((n for n in os.listdir(snap_dir) if n.endswith(".json") and n[:-5] < today), reverse=True)
+    for n in names:
+        try:
+            with open(os.path.join(snap_dir, n)) as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("sizes"), dict):
+                return n[:-5], data
+        except (OSError, ValueError):
+            continue
+    return None, None
+
+
+def _write_snapshot(snap_dir: str, day: str, data: dict) -> None:
+    """Write atomically: a crash never leaves a half-written snapshot."""
+    os.makedirs(snap_dir, exist_ok=True)
+    tmp = os.path.join(snap_dir, f".{day}.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, os.path.join(snap_dir, day + ".json"))
 
 
 def main(argv=None) -> int:
@@ -107,9 +130,7 @@ def main(argv=None) -> int:
     new = scan(roots, int(cfg.get("depth", 3)), int(cfg.get("big_file_mb", 100)) * 1024 * 1024)
     old_date, old = _latest_before(args.snapshots, today)
     result = compare(old, new, int(cfg.get("top", 20)))
-    os.makedirs(args.snapshots, exist_ok=True)
-    with open(os.path.join(args.snapshots, today + ".json"), "w") as f:
-        json.dump(new, f)
+    _write_snapshot(args.snapshots, today, new)
     out = {"date": today, "free_bytes": shutil.disk_usage(os.path.expanduser("~")).free,
            "compared_with": old_date, **result,
            "skipped": new["skipped"]}

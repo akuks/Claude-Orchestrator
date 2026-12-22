@@ -94,6 +94,67 @@ class TrashTests(unittest.TestCase):
         self.assertEqual(os.path.basename(r["moved"][0]["to"]), "dup (1).log")
         self.assertEqual(os.path.getsize(os.path.join(self.trash, "dup.log")), 10)
 
+    def test_symlink_with_trailing_slash_refused(self):
+        target = os.path.join(self.root, "B")
+        _write(os.path.join(target, "f"))
+        os.makedirs(os.path.join(self.root, "A"))
+        link = os.path.join(self.root, "A", "link")
+        os.symlink(target, link)
+        r = self.run_trash(link + "/")
+        self.assertEqual(r["moved"], [])
+        self.assertEqual(len(r["refused"]), 1)
+        self.assertTrue(os.path.isdir(target))
+
+    def test_path_through_symlinked_folder_refused(self):
+        target = os.path.join(self.root, "B")
+        _write(os.path.join(target, "f"))
+        os.symlink(target, os.path.join(self.root, "L"))
+        r = self.run_trash(os.path.join(self.root, "L", "f"))
+        self.assertEqual(r["moved"], [])
+        self.assertTrue(os.path.exists(os.path.join(target, "f")))
+
+    def test_protected_names_any_case_and_variants(self):
+        names = [".ENV", ".env.local", "App.DB", "x.db-wal", "data.sqlite", "Settings.JSON",
+                 ".credentials.json", "server.pem", "id_rsa", "id_ed25519.pub"]
+        paths = [os.path.join(self.root, "p", n) for n in names]
+        for n in paths:
+            _write(n)
+        r = self.run_trash(*paths)
+        self.assertEqual(r["moved"], [])
+        self.assertEqual(len(r["refused"]), len(paths))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can read anything")
+    def test_unreadable_subfolder_refused(self):
+        hidden = os.path.join(self.root, "e", "hidden")
+        _write(os.path.join(hidden, ".env"))
+        os.chmod(hidden, 0)
+        try:
+            r = self.run_trash(os.path.join(self.root, "e"))
+        finally:
+            os.chmod(hidden, 0o755)
+        self.assertEqual(r["moved"], [])
+        self.assertEqual(r["refused"][0]["reason"], "cannot read all of it")
+
+    def test_git_repository_refused(self):
+        repo = os.path.join(self.root, "repo")
+        _write(os.path.join(repo, ".git", "HEAD"))
+        _write(os.path.join(repo, "a.py"))
+        r = self.run_trash(repo)
+        self.assertEqual(r["refused"], [{"path": repo, "reason": "git repository"}])
+
+    def test_move_failure_reported_not_raised(self):
+        f1, f2 = os.path.join(self.root, "a.log"), os.path.join(self.root, "b.log")
+        _write(f1)
+        _write(f2)
+        os.chmod(self.trash, 0o500)
+        try:
+            r = self.run_trash(f1, f2)
+        finally:
+            os.chmod(self.trash, 0o755)
+        self.assertEqual(r["moved"], [])
+        self.assertTrue(all(x["reason"].startswith("move failed") for x in r["refused"]))
+        self.assertTrue(os.path.exists(f1) and os.path.exists(f2))
+
 
 if __name__ == "__main__":
     unittest.main()

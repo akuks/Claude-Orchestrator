@@ -3,7 +3,8 @@
 
 Only for paths the owner approved by exact path. Each path must still exist, lie inside one of the
 configured roots (after resolving `..` and symlinks), not be a root itself, not be a symlink, and not be
-or contain a protected file (.env, .secret.key, *.db, settings.json, settings.local.json).
+or contain a protected file (any case: .env*, *.db, *.db-*, *.sqlite*, keys, Claude settings,
+credentials), a git repository, or anything it cannot read. A path through a symlinked folder is refused.
 A name already in the Trash gets a " (1)", " (2)" ... suffix; nothing is overwritten.
 
 Usage: python3 trash_items.py PATH [PATH ...]    (Trash: ~/.Trash, roots from config.json)
@@ -15,21 +16,39 @@ import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROTECTED_NAMES = {".env", ".secret.key", "settings.json", "settings.local.json"}
+PROTECTED_EXACT = {".secret.key", "settings.json", "settings.local.json", ".credentials.json",
+                   "credentials.json", ".npmrc", ".netrc", ".pgpass"}
+PROTECTED_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".pem", ".key", ".p12", ".pfx", ".keychain-db")
+PROTECTED_INFIXES = (".db-", ".sqlite-")
+PROTECTED_PREFIXES = (".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")
+
+
+class Refuse(Exception):
+    pass
 
 
 def _is_protected_name(name: str) -> bool:
-    return name in PROTECTED_NAMES or name.endswith(".db")
+    n = name.lower()
+    return (n in PROTECTED_EXACT or n.endswith(PROTECTED_SUFFIXES) or n.startswith(PROTECTED_PREFIXES)
+            or any(i in n for i in PROTECTED_INFIXES))
 
 
-def _holds_protected(path: str) -> bool:
+def _check_contents(path: str) -> None:
+    """Raise Refuse when path is or holds a protected file, a git repository, or anything unreadable."""
     if _is_protected_name(os.path.basename(path)):
-        return True
-    if os.path.isdir(path):
-        for _dirpath, _dirs, files in os.walk(path, followlinks=False):
-            if any(_is_protected_name(f) for f in files):
-                return True
-    return False
+        raise Refuse("protected")
+    if os.path.basename(path) == ".git":
+        raise Refuse("git repository")
+    if not os.path.isdir(path):
+        return
+    errors = []
+    for _dirpath, dirs, files in os.walk(path, followlinks=False, onerror=errors.append):
+        if ".git" in dirs or ".git" in files:
+            raise Refuse("git repository")
+        if any(_is_protected_name(x) for x in files + dirs):
+            raise Refuse("protected")
+    if errors:
+        raise Refuse("cannot read all of it")
 
 
 def _size(path: str) -> int:
@@ -61,6 +80,22 @@ def _free_name(trash_dir: str, name: str) -> str:
     return dest
 
 
+def _check(p: str, roots: list) -> str:
+    """The normalised path to move, or raise Refuse. p must exist (caller checks)."""
+    stripped = p.rstrip(os.sep) or p
+    norm = os.path.abspath(stripped)
+    if os.path.islink(norm):
+        raise Refuse("symlink")
+    if os.path.realpath(norm) != norm:
+        raise Refuse("path goes through a symlink")
+    if norm in roots:
+        raise Refuse("is a root")
+    if not any(_inside(norm, r) for r in roots):
+        raise Refuse("outside roots")
+    _check_contents(norm)
+    return norm
+
+
 def trash(paths: list, roots: list, trash_dir: str) -> dict:
     roots = [os.path.realpath(os.path.expanduser(r)) for r in roots]
     out = {"moved": [], "refused": [], "missing": [], "freed_bytes": 0}
@@ -68,23 +103,18 @@ def trash(paths: list, roots: list, trash_dir: str) -> dict:
         if not os.path.lexists(p):
             out["missing"].append(p)
             continue
-        if os.path.islink(p):
-            out["refused"].append({"path": p, "reason": "symlink"})
+        try:
+            norm = _check(p, roots)
+            size = _size(norm)
+            os.makedirs(trash_dir, exist_ok=True)
+            dest = _free_name(trash_dir, os.path.basename(norm))
+            try:
+                shutil.move(norm, dest)
+            except OSError as e:
+                raise Refuse(f"move failed: {e.strerror or e}")
+        except Refuse as e:
+            out["refused"].append({"path": p, "reason": str(e)})
             continue
-        norm, real = os.path.abspath(p), os.path.realpath(p)
-        if real in roots or norm in roots:
-            out["refused"].append({"path": p, "reason": "is a root"})
-            continue
-        if not any(_inside(norm, r) and _inside(real, r) for r in roots):
-            out["refused"].append({"path": p, "reason": "outside roots"})
-            continue
-        if _holds_protected(real):
-            out["refused"].append({"path": p, "reason": "protected"})
-            continue
-        size = _size(real)
-        os.makedirs(trash_dir, exist_ok=True)
-        dest = _free_name(trash_dir, os.path.basename(real))
-        shutil.move(real, dest)
         out["moved"].append({"path": p, "to": dest, "bytes": size})
         out["freed_bytes"] += size
     return out
