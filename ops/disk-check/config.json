@@ -1,0 +1,6 @@
+{
+  "roots": ["~/Projects/Work", "~/.claude", "~/Downloads", "~/Library/Caches"],
+  "depth": 3,
+  "big_file_mb": 100,
+  "top": 20
+}

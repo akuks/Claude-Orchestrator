@@ -40,3 +40,7 @@ backend/skillpacks/
 
 # Brainstorm mockups and SDD scratch
 .superpowers/
+
+# Disk growth check: per-machine snapshots and reports (hold local paths)
+ops/disk-check/snapshots/
+ops/disk-check/reports/
