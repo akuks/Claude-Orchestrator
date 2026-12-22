@@ -155,6 +155,15 @@ class TrashTests(unittest.TestCase):
         self.assertTrue(all(x["reason"].startswith("move failed") for x in r["refused"]))
         self.assertTrue(os.path.exists(f1) and os.path.exists(f2))
 
+    def test_trash_cannot_be_created_reported(self):
+        f = os.path.join(self.root, "a.log")
+        _write(f)
+        blocker = os.path.join(self.other, "notadir")
+        _write(blocker)
+        r = trash_items.trash([f], [self.root], os.path.join(blocker, "Trash"))
+        self.assertTrue(r["refused"][0]["reason"].startswith("move failed"))
+        self.assertTrue(os.path.exists(f))
+
 
 if __name__ == "__main__":
     unittest.main()

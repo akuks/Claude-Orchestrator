@@ -12,7 +12,6 @@ Prints JSON {"moved", "refused", "missing", "freed_bytes"}; exit 0 even when som
 """
 import json
 import os
-import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,10 +105,12 @@ def trash(paths: list, roots: list, trash_dir: str) -> dict:
         try:
             norm = _check(p, roots)
             size = _size(norm)
-            os.makedirs(trash_dir, exist_ok=True)
-            dest = _free_name(trash_dir, os.path.basename(norm))
             try:
-                shutil.move(norm, dest)
+                os.makedirs(trash_dir, exist_ok=True)
+                if os.stat(trash_dir).st_dev != os.lstat(norm).st_dev:
+                    raise Refuse("on another disk than the Trash")
+                dest = _free_name(trash_dir, os.path.basename(norm))
+                os.rename(norm, dest)
             except OSError as e:
                 raise Refuse(f"move failed: {e.strerror or e}")
         except Refuse as e:
